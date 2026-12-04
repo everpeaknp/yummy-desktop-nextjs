@@ -21,7 +21,8 @@ import {
   Clock, 
   Users, 
   Table as TableIcon,
-  Check
+  Check,
+  AlertTriangle
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -40,6 +41,10 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { useDebounce } from "@/hooks/use-debounce";
 import { AppPhoneInput } from "@/components/ui/phone-input";
+import {
+  getApiErrorDetail,
+  type ApiErrorConflict,
+} from "@/lib/api-error-message";
 
 interface ReservationFormProps {
   open: boolean;
@@ -77,6 +82,16 @@ export function ReservationForm({
     tableIds: [] as number[],
     notes: ""
   });
+
+  // Soft reservation conflicts are resolved in a blocking modal instead of a
+  // transient toast / native confirm. We keep the exact payload that produced
+  // the conflict so staff can force the booking from the modal.
+  const [conflict, setConflict] = useState<{
+    rows: ApiErrorConflict[];
+    payload: Record<string, unknown>;
+  } | null>(null);
+  const [conflictReason, setConflictReason] = useState("");
+  const [conflictError, setConflictError] = useState<string | null>(null);
 
   useEffect(() => {
     if (reservation) {
@@ -125,6 +140,14 @@ export function ReservationForm({
       }
     }
   }, [open, user?.restaurant_id]);
+
+  useEffect(() => {
+    if (!open) {
+      setConflict(null);
+      setConflictReason("");
+      setConflictError(null);
+    }
+  }, [open]);
 
   const fetchTables = async () => {
     if (!user?.restaurant_id) return;
@@ -182,6 +205,63 @@ export function ReservationForm({
     setCustomers([]);
   };
 
+  const sendReservation = (payload: Record<string, unknown>) =>
+    reservation
+      ? apiClient.patch(ReservationApis.updateReservation(reservation.id), payload)
+      : apiClient.post(ReservationApis.createReservation, payload);
+
+  const formatWindow = (startIso?: string | null, endIso?: string | null) => {
+    if (!startIso) return "—";
+    const start = new Date(startIso);
+    if (Number.isNaN(start.getTime())) return "—";
+    const end = endIso ? new Date(endIso) : null;
+    const hasEnd = end !== null && !Number.isNaN(end.getTime());
+    return hasEnd
+      ? `${format(start, "PP")} · ${format(start, "p")} – ${format(end as Date, "p")}`
+      : `${format(start, "PP")} · ${format(start, "p")}`;
+  };
+
+  const tableLabel = (id?: number | null) => {
+    if (!id) return "—";
+    const match = tables.find((t) => t.id === id);
+    return match?.table_name || `Table #${id}`;
+  };
+
+  const requestedWindow = () => {
+    const [hours, minutes] = formData.time.split(":").map(Number);
+    const start = new Date(formData.date);
+    start.setHours(hours, minutes, 0, 0);
+    const duration = parseInt(formData.duration || "60", 10);
+    const end = new Date(start.getTime() + duration * 60_000);
+    return formatWindow(start.toISOString(), end.toISOString());
+  };
+
+  const handleKeepBoth = async () => {
+    if (!conflict) return;
+    setLoading(true);
+    setConflictError(null);
+    try {
+      const response = await sendReservation({
+        ...conflict.payload,
+        acknowledge_conflicts: true,
+        conflict_ack_reason: conflictReason.trim() || "staff_acknowledged",
+      });
+      if (response.data.status === "success") {
+        toast.success(reservation ? "Reservation updated" : "Reservation created");
+        setConflict(null);
+        setConflictReason("");
+        onSuccess?.();
+        onOpenChange(false);
+      }
+    } catch (err: any) {
+      setConflictError(
+        getApiErrorDetail(err).message || "Failed to save reservation",
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.customerName) {
@@ -211,45 +291,57 @@ export function ReservationForm({
         special_requests: formData.notes 
       };
 
+      const basePayload = reservation
+        ? { ...commonData, customer_id: formData.customerId }
+        : {
+            ...commonData,
+            restaurant_id: user?.restaurant_id,
+            customer_id: formData.customerId,
+            channel: 'reservation',
+            items: [], // Required for OrderCreate
+          };
+
       let response;
-      if (reservation) {
-        // Update existing reservation (Order)
-        const updatePayload = {
-          ...commonData,
-          customer_id: formData.customerId,
-        };
-        console.log("UPDATE Payload:", JSON.stringify(updatePayload, null, 2));
-        response = await apiClient.patch(ReservationApis.updateReservation(reservation.id), updatePayload);
-      } else {
-        // Create new reservation (Order)
-        const createPayload = {
-          ...commonData,
-          restaurant_id: user?.restaurant_id,
-          customer_id: formData.customerId,
-          channel: 'reservation',
-          items: [], // Required for OrderCreate
-        };
-        console.log("CREATE Payload:", JSON.stringify(createPayload, null, 2));
-        response = await apiClient.post(ReservationApis.createReservation, createPayload);
+      try {
+        response = await sendReservation(basePayload);
+      } catch (err: any) {
+        const info = getApiErrorDetail(err);
+        const isConflict =
+          info.status === 409 &&
+          (info.code === "RESERVATION_CONFLICT" || info.conflicts.length > 0);
+
+        if (isConflict) {
+          // Planned overlap is a soft warning: keep the exact payload and open
+          // a blocking modal so staff can review the conflicting bookings and
+          // explicitly force the reservation.
+          setConflictError(null);
+          setConflictReason("");
+          setConflict({
+            rows: info.conflicts,
+            payload: basePayload,
+          });
+          return;
+        }
+
+        if (info.status === 409 && info.code === "TABLE_HARD_BLOCKED") {
+          toast.error(
+            info.message || "This table is not available right now",
+          );
+          return;
+        }
+
+        throw err;
       }
 
       if (response.data.status === "success") {
         toast.success(reservation ? "Reservation updated" : "Reservation created");
-        console.log("=== RESERVATION SAVED SUCCESSFULLY ===");
-        console.log("Calling onSuccess callback...");
         onSuccess?.();
-        console.log("Closing form...");
         onOpenChange(false);
       }
     } catch (err: any) {
-      console.error("=== RESERVATION UPDATE ERROR ===");
-      console.error("Full error:", err);
-      console.error("Error response data:", JSON.stringify(err.response?.data, null, 2));
-      console.error("Error status:", err.response?.status);
-      console.error("Error headers:", err.response?.headers);
-      
-      const errorMessage = err.response?.data?.detail || err.response?.data?.message || "Failed to save reservation";
-      toast.error(errorMessage);
+      toast.error(
+        getApiErrorDetail(err).message || "Failed to save reservation",
+      );
     } finally {
       setLoading(false);
     }
@@ -265,7 +357,12 @@ export function ReservationForm({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+    {/* Keep the form and conflict review mutually exclusive. Opening two
+        modal dialogs at once leaves Radix's focus trap on the form in some
+        browsers, making the conflict review appear unresponsive or stay
+        behind the form. */}
+    <Dialog open={open && !conflict} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl max-w-[95vw] max-h-[90vh] overflow-y-auto overflow-x-hidden p-0 gap-0 [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-gray-300 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-gray-400">
         <DialogHeader className="p-6 border-b bg-slate-50 dark:bg-slate-900/50">
           <div className="flex items-center gap-3">
@@ -481,5 +578,121 @@ export function ReservationForm({
         </form>
       </DialogContent>
     </Dialog>
+
+    {/* Reservation conflict modal: full disclosure plus an explicit
+        "Keep Both & Book" action that resubmits with
+        acknowledge_conflicts=true. */}
+    <Dialog
+      open={open && !!conflict}
+      onOpenChange={(next) => {
+        if (!next) {
+          setConflict(null);
+          setConflictReason("");
+          setConflictError(null);
+        }
+      }}
+    >
+      <DialogContent className="sm:max-w-lg max-w-[95vw]">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <AlertTriangle className="h-5 w-5 text-amber-500" />
+            Reservation Conflict
+          </DialogTitle>
+          <DialogDescription>
+            This table already has a booking that overlaps the time you
+            selected. You can keep both bookings, but the restaurant is
+            responsible for rebooking or seating the affected guests.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="rounded-lg border bg-slate-50 px-3 py-2 text-sm dark:bg-slate-900/50">
+            <span className="font-semibold text-muted-foreground">You are booking:</span>{" "}
+            <span className="font-bold">{requestedWindow()}</span>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-black uppercase tracking-widest text-muted-foreground">
+              Existing reservations
+            </p>
+            {conflict?.rows?.length ? (
+              <ul className="space-y-2">
+                {conflict.rows.map((row) => (
+                  <li
+                    key={
+                      row.order_id ??
+                      `${row.table_id ?? "table"}-${row.scheduled_at ?? "time"}`
+                    }
+                    className="rounded-lg border px-3 py-2 text-sm"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-bold">
+                        {row.customer_name || "Unnamed guest"}
+                      </span>
+                      <Badge variant="secondary" className="text-[10px] font-bold">
+                        {tableLabel(row.table_id)}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 text-muted-foreground">
+                      {formatWindow(row.scheduled_at, row.end_at)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                An overlapping booking was detected for this table.
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="conflictReason">
+              Reason (optional, saved to the audit trail)
+            </Label>
+            <textarea
+              id="conflictReason"
+              rows={2}
+              value={conflictReason}
+              onChange={(e) => setConflictReason(e.target.value)}
+              placeholder="e.g. Customer agreed to wait for the later slot"
+              className="flex min-h-[60px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            />
+          </div>
+
+          {conflictError && (
+            <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+              {conflictError}
+            </div>
+          )}
+        </div>
+
+        <DialogFooter className="pt-2">
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => {
+              setConflict(null);
+              setConflictReason("");
+              setConflictError(null);
+            }}
+            disabled={loading}
+            className="rounded-xl font-bold"
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={handleKeepBoth}
+            disabled={loading}
+            className="rounded-xl font-bold bg-orange-600 hover:bg-orange-700 text-white min-w-[170px]"
+          >
+            {loading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+            Keep Both &amp; Book
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    </>
   );
 }
