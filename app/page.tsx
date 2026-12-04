@@ -14,7 +14,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Loader2, Moon, Sun, Lock, ArrowLeft, MailCheck } from "lucide-react";
+import { Loader2, Moon, Sun, Lock, ArrowLeft, MailCheck, Eye, EyeOff } from "lucide-react";
 import apiClient from "@/lib/api-client";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
@@ -26,6 +26,7 @@ import {
   signInWithGoogle,
 } from "@/lib/firebase";
 import { markInteractiveSessionReady } from "@/lib/session-restore";
+import { registrationPasswordSchema } from "@/lib/auth/registration-password-schema";
 
 function GoogleIcon({ className }: { className?: string }) {
   return (
@@ -53,6 +54,9 @@ export default function Home() {
   const [regEmail, setRegEmail] = useState("");
   const [regPassword, setRegPassword] = useState("");
   const [regConfirm, setRegConfirm] = useState("");
+  const [registrationPasswordErrors, setRegistrationPasswordErrors] = useState<string[]>([]);
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [showRegConfirm, setShowRegConfirm] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
 
   // OTP verification state (after admin register)
@@ -73,6 +77,27 @@ export default function Home() {
   const { setTheme, theme } = useTheme();
   const [mounted, setMounted] = useState(false);
   const [hasInvitationContext, setHasInvitationContext] = useState(false);
+  const passwordValidation = registrationPasswordSchema.safeParse(regPassword);
+  const passwordRequirements = passwordValidation.success
+    ? []
+    : passwordValidation.error.issues.map((issue) => issue.message);
+  const exceedsPasswordByteLimit = passwordRequirements.some((message) =>
+    message.includes("72 UTF-8 bytes"),
+  );
+  const backendPasswordMessage = registrationPasswordErrors
+    .map((message) => message.replace(/^Value error,\s*/i, ""))
+    .join(" ");
+  const passwordHelperMessage = !passwordValidation.success
+    ? `Use at least 8 characters, including 1 uppercase letter, 1 lowercase letter, 1 number, and 1 special character. A space does not count as special.${exceedsPasswordByteLimit ? " Passwords must not exceed 72 UTF-8 bytes." : ""}`
+    : backendPasswordMessage || "Password meets all requirements.";
+
+  const getRegistrationPasswordErrors = (err: any): string[] => {
+    const errors = err?.response?.data?.errors;
+    if (!Array.isArray(errors)) return [];
+    return errors
+      .filter((item: any) => item?.field === "password" && typeof item?.error === "string")
+      .map((item: any) => item.error);
+  };
 
   useEffect(() => {
     setMounted(true);
@@ -287,6 +312,12 @@ export default function Home() {
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setRegistrationPasswordErrors([]);
+    const passwordResult = registrationPasswordSchema.safeParse(regPassword);
+    if (!passwordResult.success) {
+      setRegistrationPasswordErrors(passwordResult.error.issues.map((issue) => issue.message));
+      return;
+    }
     if (regPassword !== regConfirm) {
       setError("Passwords do not match");
       return;
@@ -316,6 +347,12 @@ export default function Home() {
       setError(null);
     } catch (err: any) {
       const msg = extractError(err).toLowerCase();
+      const passwordErrors = getRegistrationPasswordErrors(err);
+      if (passwordErrors.length) {
+        setRegistrationPasswordErrors(passwordErrors);
+        setError(null);
+        return;
+      }
       // If OTP already sent, still navigate to OTP screen
       if (msg.includes("otp") && (msg.includes("already") || msg.includes("wait"))) {
         setOtpEmail(regEmail.trim().toLowerCase());
@@ -359,7 +396,15 @@ export default function Home() {
         return;
       }
     } catch (err: any) {
-      setError(extractError(err));
+      const passwordErrors = getRegistrationPasswordErrors(err);
+      if (passwordErrors.length) {
+        setRegistrationPasswordErrors(passwordErrors);
+        setError(null);
+        setShowOtp(false);
+        setActiveTab("register");
+      } else {
+        setError(extractError(err));
+      }
       setIsLoading(false);
     }
   };
@@ -635,25 +680,60 @@ export default function Home() {
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="reg-password">Password</Label>
-                    <Input
-                      id="reg-password"
-                      type="password"
-                      required
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      className="bg-background/50"
-                    />
+                    <div className="relative">
+                      <Input
+                        id="reg-password"
+                        type={showRegPassword ? "text" : "password"}
+                        required
+                        value={regPassword}
+                        onChange={(e) => {
+                          setRegPassword(e.target.value);
+                          setRegistrationPasswordErrors([]);
+                        }}
+                        aria-describedby="reg-password-requirements"
+                        aria-invalid={!passwordValidation.success || registrationPasswordErrors.length > 0}
+                        className="bg-background/50 pr-11"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRegPassword((visible) => !visible)}
+                        aria-label={showRegPassword ? "Hide password" : "Show password"}
+                        aria-pressed={showRegPassword}
+                        className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      >
+                        {showRegPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    <p
+                      id="reg-password-requirements"
+                      aria-live="polite"
+                      role={passwordValidation.success && registrationPasswordErrors.length ? "alert" : undefined}
+                      className={`text-xs ${passwordValidation.success && !registrationPasswordErrors.length ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`}
+                    >
+                      {passwordHelperMessage}
+                    </p>
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="reg-confirm">Confirm Password</Label>
-                    <Input
-                      id="reg-confirm"
-                      type="password"
-                      required
-                      value={regConfirm}
-                      onChange={(e) => setRegConfirm(e.target.value)}
-                      className="bg-background/50"
-                    />
+                    <div className="relative">
+                      <Input
+                        id="reg-confirm"
+                        type={showRegConfirm ? "text" : "password"}
+                        required
+                        value={regConfirm}
+                        onChange={(e) => setRegConfirm(e.target.value)}
+                        className="bg-background/50 pr-11"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRegConfirm((visible) => !visible)}
+                        aria-label={showRegConfirm ? "Hide confirm password" : "Show confirm password"}
+                        aria-pressed={showRegConfirm}
+                        className="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      >
+                        {showRegConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <input
@@ -669,7 +749,7 @@ export default function Home() {
                   </div>
                 </CardContent>
                 <CardFooter className="flex flex-col gap-4">
-                  <Button className="w-full h-11 text-base font-semibold shadow-lg shadow-primary/25 hover:shadow-primary/40 transition-all" disabled={isLoading || isGoogleLoading} type="submit">
+                  <Button className="w-full h-11 text-base font-semibold shadow-lg shadow-primary/25 hover:shadow-primary/40 transition-all" disabled={isLoading || isGoogleLoading || !passwordValidation.success} type="submit">
                     {isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                     {isLoading ? "Creating account..." : "Sign Up"}
                   </Button>
