@@ -457,6 +457,12 @@ export interface HotelBookingCreateInput {
     room_type_id: number;
     assigned_room_id?: number | null;
     rate_plan_id: number;
+    rate_adjustment?: {
+      mode: "percent" | "custom";
+      value: number;
+      reason: string;
+      expected_nightly_rates: number[];
+    };
     adults: number;
     children: number;
     guests?: Array<{

@@ -338,6 +338,7 @@ export function BookingDetailDialog({ bookingId, open, onOpenChange, permissions
                   <CardContent className="space-y-2 text-sm">
                     <p>{room.assigned_room ? `Room ${room.assigned_room.number}` : "Room not assigned"}</p>
                     <p className="text-muted-foreground">{room.adults} adult(s) · {room.children} child(ren) · {room.nights.length} night(s)</p>
+                    <p className="font-medium tabular-nums">Booked room total: {hotelCurrency(room.room_charge_total, booking.currency)}</p>
                     {roomGuests.length ? (
                       <p className="text-muted-foreground">
                         Guests: {roomGuests.map((guest) => guest.name).join(", ")}

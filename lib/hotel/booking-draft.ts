@@ -1,4 +1,4 @@
-import type { HotelAvailability, HotelBookingCreateInput } from "./types";
+import type { HotelAvailability, HotelAvailabilityRateOption, HotelBookingCreateInput } from "./types";
 
 export const UNASSIGNED_HOTEL_ROOM = "unassigned";
 
@@ -10,6 +10,9 @@ export interface HotelRoomBookingDraft {
   adults: string;
   children: string;
   occupantNames: string[];
+  rateMode: "standard" | "percent" | "custom";
+  rateValue: string;
+  rateReason: string;
 }
 
 export function newHotelRoomDraft(
@@ -26,7 +29,48 @@ export function newHotelRoomDraft(
     adults: "1",
     children: "0",
     occupantNames: [],
+    rateMode: "standard",
+    rateValue: "",
+    rateReason: "",
   };
+}
+
+export function quoteHotelRoomRate(
+  draft: HotelRoomBookingDraft,
+  option?: HotelAvailabilityRateOption,
+) {
+  const standardCents = option?.nightly_rates.map((rate) => Math.round(Number(rate) * 100)) ?? [];
+  const standardTotal = standardCents.reduce((sum, cents) => sum + cents, 0) / 100;
+  let nightlyCents = standardCents;
+  let error: string | null = null;
+  if (!standardCents.length || standardCents.some((cents) => !Number.isSafeInteger(cents) || cents < 0)) {
+    error = "Select an available booking option.";
+    nightlyCents = [];
+  } else if (draft.rateMode !== "standard") {
+    const value = Number(draft.rateValue);
+    if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(draft.rateValue.trim())
+      || !Number.isFinite(value) || value < 0
+      || value > (draft.rateMode === "percent" ? 100 : 9999999999.99)) {
+      error = draft.rateMode === "percent"
+        ? "Enter a discount from 0 to 100, with at most 2 decimal places."
+        : "Enter a nightly rate from 0 to 9,999,999,999.99, with at most 2 decimal places.";
+      nightlyCents = [];
+    } else {
+      // Integer arithmetic keeps the preview aligned with the server's per-night half-up rounding.
+      nightlyCents = standardCents.map((cents) => draft.rateMode === "custom"
+        ? Math.round(value * 100)
+        : Number((BigInt(cents) * BigInt(10000 - Math.round(value * 100)) + BigInt(5000)) / BigInt(10000)));
+      if (draft.rateReason.trim().length < 3 || draft.rateReason.trim().length > 500) {
+        error = "Enter a reason between 3 and 500 characters.";
+      }
+    }
+  }
+  let total = nightlyCents.length ? nightlyCents.reduce((sum, cents) => sum + cents, 0) / 100 : null;
+  if (total !== null && total > 9999999999.99) {
+    error = "The room total exceeds 9,999,999,999.99. Enter a lower rate.";
+    total = null;
+  }
+  return { standardTotal, total, nightlyRates: nightlyCents.map((cents) => cents / 100), error };
 }
 
 export function roomTypeSelectionCount(
@@ -62,6 +106,8 @@ export function buildHotelBookingRooms(
       (candidate) => String(candidate.rate_plan.id) === draft.ratePlanId,
     );
     if (!rateOption) throw new Error(`Select a booking option for room ${index + 1}.`);
+    const quote = quoteHotelRoomRate(draft, rateOption);
+    if (quote.error) throw new Error(`Room ${index + 1}: ${quote.error}`);
     const selected = (selectedByType.get(draft.roomTypeId) ?? 0) + 1;
     selectedByType.set(draft.roomTypeId, selected);
     if (selected > row.available_inventory) {
@@ -97,6 +143,14 @@ export function buildHotelBookingRooms(
     return {
       room_type_id: row.room_type.id,
       rate_plan_id: rateOption.rate_plan.id,
+      ...(draft.rateMode !== "standard" ? {
+        rate_adjustment: {
+          mode: draft.rateMode,
+          value: Number(draft.rateValue),
+          reason: draft.rateReason.trim(),
+          expected_nightly_rates: rateOption.nightly_rates.map(Number),
+        },
+      } : {}),
       assigned_room_id:
         draft.assignedRoomId === UNASSIGNED_HOTEL_ROOM
           ? null

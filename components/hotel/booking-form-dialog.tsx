@@ -25,9 +25,12 @@ import {
   buildHotelBookingRooms,
   type HotelRoomBookingDraft,
   newHotelRoomDraft,
+  quoteHotelRoomRate,
 } from "@/lib/hotel/booking-draft";
 import { hotelDate, hotelPmsApi } from "@/lib/hotel/api";
-import { hotelMoney, type HotelAvailability, type HotelRoom } from "@/lib/hotel/types";
+import { type HotelAvailability, type HotelRoom } from "@/lib/hotel/types";
+import { useAuth } from "@/hooks/use-auth";
+import { hasPermission } from "@/lib/role-permissions";
 import { cn } from "@/lib/utils";
 import { BookingRoomsEditor } from "./booking-rooms-editor";
 import { hotelCurrency } from "./hotel-ui";
@@ -54,6 +57,8 @@ const customerName = (customer: CustomerOption) =>
   customer.name || customer.full_name || "Guest";
 
 export function BookingFormDialog({ open, onOpenChange, restaurantId, onCreated, initialRoom, initialArrivalDate, initialDepartureDate }: Props) {
+  const user = useAuth((state) => state.user);
+  const canAdjustRate = hasPermission(user, "hotel.rates.manage");
   const today = hotelDate(new Date());
   const [arrivalDate, setArrivalDate] = useState(initialArrivalDate ?? today);
   const [departureDate, setDepartureDate] = useState(initialDepartureDate ?? hotelDate(addDays(new Date(), 1)));
@@ -208,6 +213,19 @@ export function BookingFormDialog({ open, onOpenChange, restaurantId, onCreated,
     ) return;
     setSaving(true);
     try {
+      const invalidRoomIndex = roomQuotes.findIndex((quote) => quote.error);
+      if (invalidRoomIndex >= 0) {
+        const field = roomQuotes[invalidRoomIndex].total === null ? "rate-value" : "rate-reason";
+        document.getElementById(`${rooms[invalidRoomIndex].key}-${field}`)?.focus();
+      }
+      const bookingRooms = buildHotelBookingRooms(rooms, availability, {
+        name: guestName,
+        phone,
+        email,
+      });
+      if (!canAdjustRate && rooms.some((room) => room.rateMode !== "standard")) {
+        throw new Error("Managing hotel rates is required to adjust a booking rate.");
+      }
       let customerId = selectedCustomerId ? Number(selectedCustomerId) : null;
       if (guestMode === "new") {
         const response = await apiClient.post(CustomerApis.createCustomer, {
@@ -224,11 +242,6 @@ export function BookingFormDialog({ open, onOpenChange, restaurantId, onCreated,
         setSelectedCustomerId(String(created.id));
         setGuestMode("existing");
       }
-      const bookingRooms = buildHotelBookingRooms(rooms, availability, {
-        name: guestName,
-        phone,
-        email,
-      });
       await hotelPmsApi.createBooking({
         restaurant_id: restaurantId,
         customer_id: customerId,
@@ -254,15 +267,18 @@ export function BookingFormDialog({ open, onOpenChange, restaurantId, onCreated,
     }
   };
 
-  const bookingTotal = rooms.reduce((total, room) => {
+  const roomQuotes = rooms.map((room) => {
     const row = availability?.room_types.find(
       (candidate) => String(candidate.room_type.id) === room.roomTypeId,
     );
     const rate = row?.rate_options.find(
       (option) => String(option.rate_plan.id) === room.ratePlanId,
     );
-    return total + hotelMoney(rate?.stay_total);
-  }, 0);
+    return quoteHotelRoomRate(room, rate);
+  });
+  const bookingTotal = roomQuotes.some((quote) => quote.total === null)
+    ? null
+    : roomQuotes.reduce((total, quote) => total + Math.round((quote.total ?? 0) * 100), 0) / 100;
   const roomsHaveRatePlans = rooms.every((room) => {
     const row = availability?.room_types.find(
       (candidate) => String(candidate.room_type.id) === room.roomTypeId,
@@ -274,7 +290,7 @@ export function BookingFormDialog({ open, onOpenChange, restaurantId, onCreated,
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-4xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] max-w-4xl overflow-y-auto overscroll-contain">
         <DialogHeader>
           <DialogTitle>New hotel booking</DialogTitle>
           <DialogDescription>
@@ -296,6 +312,7 @@ export function BookingFormDialog({ open, onOpenChange, restaurantId, onCreated,
             rooms={rooms}
             onChange={setRooms}
             disabled={loading || saving}
+            canAdjustRate={canAdjustRate}
           />
           <div className="space-y-3 md:col-span-2">
             <Label>Guest profile</Label>
@@ -396,7 +413,9 @@ export function BookingFormDialog({ open, onOpenChange, restaurantId, onCreated,
               </p>
               <p className="text-xs text-muted-foreground">One booking and one combined guest bill</p>
             </div>
-            <p className="font-semibold">{hotelCurrency(bookingTotal)}</p>
+            <p className="font-semibold tabular-nums" aria-live="polite">
+              {bookingTotal === null ? "Complete room rates" : hotelCurrency(bookingTotal)}
+            </p>
           </div>
           <div className="space-y-2 md:col-span-2">
             <Label htmlFor="hotel-deposit">Deposit paid</Label>
