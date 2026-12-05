@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -220,6 +221,27 @@ describe("InventoryPanel building-first room flow", () => {
     }));
     expect(await screen.findByRole("button", { name: "Done managing" })).toBeTruthy();
     expect(api.getAvailability).not.toHaveBeenCalled();
+  });
+
+  it("retains the map during availability refresh and prevents booking with a failed refresh", async () => {
+    const props = { restaurantId: 9, canManage: false, refreshKey: 0, onChanged: vi.fn() };
+    const view = render(createElement(InventoryPanel, props));
+    const door = (await screen.findAllByRole("button", { name: "Room 101: Ready" }))[0];
+    fireEvent.click(door);
+    await screen.findByRole("button", { name: "Book this room" });
+    let reject!: (reason: Error) => void;
+    api.getAvailability.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    view.rerender(createElement(InventoryPanel, { ...props, refreshKey: 1 }));
+    expect(door).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Book this room" })).toBeDisabled();
+    await act(async () => reject(new Error("Offline")));
+    expect(screen.getByRole("button", { name: "Book this room" })).toBeDisabled();
+    expect(door).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry availability" }));
+    await waitFor(() => expect(api.getAvailability).toHaveBeenCalledTimes(3));
+    fireEvent.click(door);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Book this room" })).toBeEnabled());
   });
 
   it("keeps booking mode for staff without management permission", async () => {

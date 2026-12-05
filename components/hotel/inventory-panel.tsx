@@ -79,7 +79,7 @@ interface Props {
   canManage: boolean;
   canManageHousekeeping?: boolean;
   refreshKey: number;
-  onChanged: () => void;
+  onChanged: (configuration?: boolean) => void;
   initialMode?: "book" | "manage";
 }
 
@@ -113,6 +113,7 @@ export function InventoryPanel({
     null,
   );
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState<string | null>(null);
   const [bookingRoom, setBookingRoom] = useState<HotelRoom | null>(null);
   const [bookingOpen, setBookingOpen] = useState(false);
   const [roomStatusOpen, setRoomStatusOpen] = useState(false);
@@ -127,6 +128,9 @@ export function InventoryPanel({
     "all",
   );
   const [loading, setLoading] = useState(true);
+  const loadedRestaurant = useRef<number | null>(null);
+  const loadRequest = useRef(0);
+  const [availabilityRefresh, setAvailabilityRefresh] = useState(0);
   const [workingId, setWorkingId] = useState<number | null>(null);
   const [typeDialog, setTypeDialog] = useState(false);
   const [editingType, setEditingType] = useState<HotelRoomType | null>(null);
@@ -156,6 +160,7 @@ export function InventoryPanel({
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
+    const request = ++loadRequest.current;
     setLoading(true);
     try {
       const [nextRooms, nextTypes, nextFloors, nextBuildings] =
@@ -165,6 +170,8 @@ export function InventoryPanel({
           hotelPmsApi.listFloors(restaurantId),
           hotelPmsApi.listBuildings(restaurantId),
         ]);
+      if (request !== loadRequest.current) return;
+      loadedRestaurant.current = restaurantId;
       setRooms(nextRooms);
       setRoomTypes(nextTypes);
       setFloors([...nextFloors].sort((a, b) => a.sort_order - b.sort_order));
@@ -192,14 +199,15 @@ export function InventoryPanel({
         (current) => current || (nextTypes[0] ? String(nextTypes[0].id) : ""),
       );
     } catch (error) {
-      toast.error(getApiErrorMessage(error, "We couldn't load the rooms"));
+      if (request === loadRequest.current) toast.error(getApiErrorMessage(error, "We couldn't load the rooms"));
     } finally {
-      setLoading(false);
+      if (request === loadRequest.current) setLoading(false);
     }
   }, [restaurantId]);
 
   useEffect(() => {
     void load();
+    return () => { loadRequest.current += 1; };
   }, [load, refreshKey]);
 
   useEffect(() => {
@@ -212,19 +220,22 @@ export function InventoryPanel({
       return;
     let active = true;
     setAvailabilityLoading(true);
+    setAvailabilityError(null);
     hotelPmsApi
       .getAvailability(restaurantId, arrivalDate, departureDate)
       .then((result) => {
         if (active) setAvailability(result);
       })
       .catch((error) => {
-        if (active)
+        if (active) {
+          setAvailabilityError("Availability could not be refreshed. Try again before booking a room.");
           toast.error(
             getApiErrorMessage(
               error,
               "We couldn't check which rooms are available",
             ),
           );
+        }
       })
       .finally(() => {
         if (active) setAvailabilityLoading(false);
@@ -232,7 +243,7 @@ export function InventoryPanel({
     return () => {
       active = false;
     };
-  }, [mode, restaurantId, arrivalDate, departureDate, refreshKey]);
+  }, [mode, restaurantId, arrivalDate, departureDate, refreshKey, availabilityRefresh]);
 
   const selectedRoom = rooms.find((room) => room.id === selectedRoomId) ?? null;
   const activeBuilding =
@@ -340,7 +351,8 @@ export function InventoryPanel({
   const afterMutation = async (message: string) => {
     toast.success(message);
     await load();
-    onChanged();
+    setAvailabilityRefresh((value) => value + 1);
+    onChanged(true);
   };
 
   const openTypeDialog = (type?: HotelRoomType) => {
@@ -769,12 +781,16 @@ export function InventoryPanel({
     room: HotelRoom,
     values: { housekeeping_status?: string; service_status?: string },
   ) => {
+    loadRequest.current += 1;
+    setLoading(false);
     setWorkingId(room.id);
     setStatusError(null);
     try {
       const updatedRoom = await hotelPmsApi.updateRoomStatus(room.id, room.version, values);
       setRooms((current) => current.map((candidate) => candidate.id === room.id ? updatedRoom : candidate));
-      await afterMutation("Room status updated");
+      toast.success("Room status updated");
+      setAvailabilityRefresh((value) => value + 1);
+      onChanged();
     } catch (error) {
       const message = getApiErrorMessage(error, "We couldn't update this room. Refresh the rooms and try again.");
       setStatusError(message);
@@ -1064,6 +1080,14 @@ export function InventoryPanel({
 
   const selectedHousekeepingAction = selectedRoom ? nextHousekeepingAction[selectedRoom.housekeeping_status] : undefined;
   const canUpdateHousekeeping = canManage || canManageHousekeeping;
+  const availabilityFeedbackNode = mode === "book" && availabilityError ? (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-sm">
+      <p className="break-words">{availabilityError}</p>
+      <Button className="min-h-11" variant="outline" onClick={() => setAvailabilityRefresh((value) => value + 1)}>Retry availability</Button>
+    </div>
+  ) : mode === "book" && availabilityLoading && availability ? (
+    <p role="status" className="sr-only">Updating room availability…</p>
+  ) : null;
   const roomStatusDialogNode = (
     <Dialog open={roomStatusOpen} onOpenChange={setRoomStatusOpen}>
       <DialogContent className="max-h-[85dvh] overflow-y-auto overscroll-contain motion-reduce:animate-none sm:max-w-md"
@@ -1085,10 +1109,11 @@ export function InventoryPanel({
               <HotelStatusBadge value={selectedRoom.service_status} />
             </div>
             <p className="text-sm text-muted-foreground">
-              {availabilityLoading ? "Checking availability…" : availableRoomIds.has(selectedRoom.id)
+              {availabilityLoading ? "Checking availability…" : availabilityError ? "Availability needs to be checked again." : availableRoomIds.has(selectedRoom.id)
                 ? "Available for the selected stay."
                 : "Unavailable for the selected stay. Updating cleaning status does not change existing bookings."}
             </p>
+            {availabilityFeedbackNode}
             {canUpdateHousekeeping ? (
               <div className="space-y-2">
                 <Label htmlFor="room-housekeeping-status">Housekeeping status</Label>
@@ -1118,9 +1143,9 @@ export function InventoryPanel({
                 </Button>
               ) : null}
               <Button variant={canUpdateHousekeeping && selectedHousekeepingAction ? "outline" : "default"}
-                disabled={availabilityLoading || workingId !== null || !availableRoomIds.has(selectedRoom.id)}
+                disabled={availabilityLoading || Boolean(availabilityError) || workingId !== null || !availableRoomIds.has(selectedRoom.id)}
                 onClick={() => {
-                  if (availabilityLoading || !availableRoomIds.has(selectedRoom.id)) return;
+                  if (availabilityLoading || availabilityError || !availableRoomIds.has(selectedRoom.id)) return;
                   setRoomStatusOpen(false);
                   startBooking(selectedRoom);
                 }}>Book this room</Button>
@@ -1146,6 +1171,7 @@ export function InventoryPanel({
         setBookingOpen(false);
         setBookingRoom(null);
         await load();
+        setAvailabilityRefresh((value) => value + 1);
         onChanged();
       }}
     />
@@ -1272,7 +1298,7 @@ export function InventoryPanel({
     </div>
   ) : null;
 
-  if (loading && buildings.length === 0) {
+  if (loading && loadedRestaurant.current !== restaurantId) {
     return (
       <div className="flex min-h-[60vh] items-center justify-center">
         <Loader2 className="h-7 w-7 animate-spin" />
@@ -1280,7 +1306,7 @@ export function InventoryPanel({
     );
   }
 
-  if (!loading && activeBuilding == null) {
+  if (activeBuilding == null) {
     return (
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1305,7 +1331,7 @@ export function InventoryPanel({
     );
   }
 
-  if (!loading && activeBuilding && activeFloor == null) {
+  if (activeBuilding && activeFloor == null) {
     return (
       <div className="space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1344,6 +1370,7 @@ export function InventoryPanel({
           </div>
         </div>
         {bookingFiltersNode}
+        {availabilityFeedbackNode}
         {roomTypesNode}
         <HotelPropertyMap
           buildings={buildings}
@@ -1961,8 +1988,9 @@ export function InventoryPanel({
         </div>
       ) : null}
 
+      {availabilityFeedbackNode}
       {(loading && !rooms.length) ||
-      (mode === "book" && availabilityLoading) ? (
+      (mode === "book" && availabilityLoading && !availability) ? (
         <div className="flex min-h-72 items-center justify-center">
           <Loader2 className="h-7 w-7 animate-spin" />
         </div>

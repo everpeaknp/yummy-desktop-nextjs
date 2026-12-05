@@ -40,6 +40,20 @@ describe("useHotelSetupReadiness", () => {
     expect(result.current.hotelTeam).toEqual([]);
     expect(get).not.toHaveBeenCalled();
   });
+  it("keeps completed setup and team data visible while a refresh is pending", async () => {
+    const { result } = renderHook(() => useHotelSetupReadiness(52, true));
+    await waitFor(() => expect(result.current.teamStatus).toBe("ready"));
+    const previous = result.current.readiness;
+    let finish!: (value: typeof settings) => void;
+    hotel.getSettings.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    let refreshing!: Promise<void>;
+    act(() => { refreshing = result.current.reload(); });
+    expect(result.current.status).toBe("ready");
+    expect(result.current.readiness).toBe(previous);
+    expect(result.current.hotelTeam).toEqual([member]);
+    await act(async () => { finish(settings); await refreshing; });
+    expect(result.current.status).toBe("ready");
+  });
   it("hands off a staff 403 without failing Hotel readiness", async () => {
     get.mockRejectedValue({ response: { status: 403 } });
     const { result } = renderHook(() => useHotelSetupReadiness(52, true));

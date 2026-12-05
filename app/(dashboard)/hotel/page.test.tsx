@@ -15,10 +15,10 @@ vi.mock("@/hooks/use-restaurant", () => ({ useRestaurant: (select: (s: unknown) 
 vi.mock("@/hooks/use-hotel-setup-readiness", () => ({ useHotelSetupReadiness: (_id: number, canViewStaff: boolean) => ({ status: state.status, readiness: state.readiness, hotelTeam: state.hotelTeam, teamStatus: canViewStaff ? state.teamStatus : "forbidden", reload: state.reload }) }));
 vi.mock("@/components/hotel/front-desk-panel", () => ({ FrontDeskPanel: () => <div>Current front desk work</div> }));
 vi.mock("@/components/hotel/bookings-panel", () => ({ BookingsPanel: () => <div>Bookings work</div> }));
-vi.mock("@/components/hotel/inventory-panel", () => ({ InventoryPanel: ({ initialMode = "book", canManage, onChanged }: { initialMode?: string; canManage: boolean; onChanged: () => void }) => <div>Rooms mode: {canManage ? initialMode : "book"}<button onClick={onChanged}>Room saved</button></div> }));
-vi.mock("@/components/hotel/booking-detail-dialog", () => ({ BookingDetailDialog: () => null }));
+vi.mock("@/components/hotel/inventory-panel", () => ({ InventoryPanel: ({ initialMode = "book", canManage, onChanged }: { initialMode?: string; canManage: boolean; onChanged: (configuration?: boolean) => void }) => <div>Rooms mode: {canManage ? initialMode : "book"}<button onClick={() => onChanged(true)}>Room saved</button></div> }));
+vi.mock("@/components/hotel/booking-detail-dialog", () => ({ BookingDetailDialog: ({ onChanged }: { onChanged: () => void }) => <button onClick={onChanged}>Stay saved</button> }));
 vi.mock("@/components/hotel/finance-panel", () => ({ FinancePanel: () => null }));
-vi.mock("@/components/hotel/housekeeping-panel", () => ({ HousekeepingPanel: () => null }));
+vi.mock("@/components/hotel/housekeeping-panel", () => ({ HousekeepingPanel: ({ refreshKey, onChanged }: { refreshKey: number; onChanged: () => void }) => <div><p>Housekeeping revision: {refreshKey}</p><button onClick={onChanged}>Cleaning status saved</button></div> }));
 vi.mock("@/components/hotel/night-audit-panel", () => ({ NightAuditPanel: () => null }));
 vi.mock("@/components/hotel/room-order-analytics-panel", () => ({ RoomOrderAnalyticsPanel: () => null }));
 vi.mock("@/lib/hotel/api", () => ({ hotelDate: () => "2026-10-06", hotelPmsApi: {
@@ -156,6 +156,17 @@ describe("Hotel workspace setup integration", () => {
     render(<HotelPmsPage />);
     expect(screen.queryByRole("region", { name: "Hotel setup" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Housekeeping" })).toBeInTheDocument();
+  });
+  it("avoids refreshing the source panel and setup after housekeeping, but refreshes it after a stay change", async () => {
+    state.user.permissions.push("hotel.housekeeping.view", "hotel.housekeeping.manage");
+    state.search = new URLSearchParams("section=housekeeping");
+    render(<HotelPmsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Cleaning status saved" }));
+    expect(screen.getByText("Housekeeping revision: 0")).toBeInTheDocument();
+    expect(state.reload).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Stay saved" }));
+    expect(screen.getByText("Housekeeping revision: 1")).toBeInTheDocument();
+    expect(state.reload).not.toHaveBeenCalled();
   });
   it("does not expose inventory or rates management to hotel viewers", () => {
     state.user.permissions = ["hotel.view"];

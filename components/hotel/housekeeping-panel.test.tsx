@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HotelHousekeepingTask, HotelRoom } from "@/lib/hotel/types";
 import { HousekeepingPanel } from "./housekeeping-panel";
@@ -93,5 +93,39 @@ describe("live housekeeping", () => {
     await screen.findByText("Room 302");
     expect(screen.queryByRole("button", { name: "Start cleaning" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Finish cleaning" })).toBeNull();
+  });
+
+  it("keeps the board and controls mounted during an external refresh and preserves them on failure", async () => {
+    const props = { restaurantId: 9, canManage: true, refreshKey: 0, onChanged: vi.fn() };
+    const view = render(<HousekeepingPanel {...props} />);
+    const button = await screen.findByRole("button", { name: "Start cleaning" });
+    let reject!: (reason: Error) => void;
+    api.listRooms.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    view.rerender(<HousekeepingPanel {...props} refreshKey={1} />);
+    expect(screen.getByRole("button", { name: "Start cleaning" })).toBe(button);
+    expect(screen.getByLabelText("Current housekeeping counts")).toBeVisible();
+    expect(screen.queryByLabelText("Loading housekeeping")).not.toBeInTheDocument();
+    await act(async () => reject(new Error("Offline")));
+    expect(screen.getByRole("alert")).toHaveTextContent("couldn't load housekeeping");
+    expect(screen.getByRole("button", { name: "Start cleaning" })).toBe(button);
+    expect(button).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(button).toBeEnabled());
+  });
+
+  it("does not let an old refresh overwrite a newly saved room version", async () => {
+    const props = { restaurantId: 9, canManage: true, refreshKey: 0, onChanged: vi.fn() };
+    api.listRooms.mockResolvedValue([room(302, "dirty")]);
+    const view = render(<HousekeepingPanel {...props} />);
+    await screen.findByRole("button", { name: "Start cleaning" });
+    let finish!: (value: HotelRoom[]) => void;
+    api.listRooms.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    view.rerender(<HousekeepingPanel {...props} refreshKey={1} />);
+    api.updateRoomStatus.mockImplementation(async (id, version, values) => ({ ...room(id, values.housekeeping_status), version: version + 1 }));
+    fireEvent.click(screen.getByRole("button", { name: "Start cleaning" }));
+    await screen.findByRole("button", { name: "Finish cleaning" });
+    await act(async () => finish([room(302, "dirty")]));
+    fireEvent.click(screen.getByRole("button", { name: "Finish cleaning" }));
+    await waitFor(() => expect(api.updateRoomStatus).toHaveBeenLastCalledWith(302, 2, { housekeeping_status: "clean" }));
   });
 });

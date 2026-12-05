@@ -31,14 +31,19 @@ export function useHotelSetupReadiness(restaurantId: number, canViewStaff: boole
   const [hotelTeam, setHotelTeam] = useState<HotelTeamMember[]>([]);
   const [teamStatus, setTeamStatus] = useState<HotelTeamLoadStatus>(canViewStaff ? "loading" : "forbidden");
   const request = useRef(0);
+  const scope = useRef<string | null>(null);
 
   const reload = useCallback(async () => {
     const requestId = ++request.current;
     const current = () => request.current === requestId;
-    setStatus("loading");
-    setReadiness(null);
-    setHotelTeam([]);
-    setTeamStatus(canViewStaff ? "loading" : "forbidden");
+    const nextScope = `${restaurantId}:${canViewStaff}`;
+    if (scope.current !== nextScope) {
+      scope.current = nextScope;
+      setStatus("loading");
+      setReadiness(null);
+      setHotelTeam([]);
+      setTeamStatus(canViewStaff ? "loading" : "forbidden");
+    }
 
     const loadHotel = async () => {
       try {

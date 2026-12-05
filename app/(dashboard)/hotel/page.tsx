@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, BarChart3, BedDouble, BookOpenCheck, Brush, CalendarDays, Check, Hotel, MoreHorizontal, MoonStar, SlidersHorizontal, WalletCards } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -29,8 +29,11 @@ type SetupProps = Omit<HotelSetupChecklistProps, keyof HotelSetupReadinessResult
 function HotelWorkspaceSetup({ restaurantId, refreshKey, ...props }: SetupProps) {
   const setup = useHotelSetupReadiness(restaurantId, props.canManageStaff);
   const { reload } = setup;
+  const previousRefreshKey = useRef(refreshKey);
   useEffect(() => {
-    if (refreshKey > 0) void reload();
+    if (previousRefreshKey.current === refreshKey) return;
+    previousRefreshKey.current = refreshKey;
+    void reload();
   }, [refreshKey, reload]);
   return <HotelSetupChecklist {...setup} {...props} />;
 }
@@ -43,7 +46,8 @@ export default function HotelPmsPage() {
   const [tab, setTab] = useState("front-desk");
   const [selectedBookingId, setSelectedBookingId] = useState<number | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [refreshKeys, setRefreshKeys] = useState<Record<string, number>>({});
+  const [setupRefreshKey, setSetupRefreshKey] = useState(0);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [inventorySetupRequest, setInventorySetupRequest] = useState(0);
   const [ratesSetupRequest, setRatesSetupRequest] = useState(0);
@@ -60,7 +64,6 @@ export default function HotelPmsPage() {
     roomOrderCreate: hasPermission(user, "pos.order.create"),
   }), [user]);
 
-  const changed = () => setRefreshKey((value) => value + 1);
   const openBooking = (bookingId: number) => {
     setSelectedBookingId(bookingId);
     setDetailOpen(true);
@@ -80,6 +83,14 @@ export default function HotelPmsPage() {
       { value: "night-audit", label: "Night audit", icon: MoonStar },
     ].filter((item) => allowedTabs.has(item.value));
   }, [user]);
+
+  const changed = (source?: string, configuration = false) => {
+    // The source panel already applies the response or reloads its own data.
+    setRefreshKeys((current) => Object.fromEntries(navigation.map(({ value }) => [
+      value, (current[value] ?? 0) + (value === source ? 0 : 1),
+    ])));
+    if (configuration) setSetupRefreshKey((value) => value + 1);
+  };
 
   useEffect(() => {
     const requested = searchParams.get("section");
@@ -147,8 +158,9 @@ export default function HotelPmsPage() {
               <span>Exit hotel</span>
             </button>
             {can("hotel.view") ? <HotelWorkspaceSetup
+              key={restaurantId}
               restaurantId={restaurantId}
-              refreshKey={refreshKey}
+              refreshKey={setupRefreshKey}
               canManageInventory={can("hotel.inventory.manage")}
               canManageRates={can("hotel.rates.manage")}
               canManageSettings={can("hotel.manage")}
@@ -178,17 +190,17 @@ export default function HotelPmsPage() {
         </div>
       </header>
       <AppPage width="wide" density="compact" className="px-4 py-4 sm:px-6 md:py-6">
-      <Tabs value={tab} onValueChange={handleTabChange}>
+      <Tabs key={`workspace:${restaurantId}`} value={tab} onValueChange={handleTabChange}>
         <TabsList className="hidden h-auto w-full justify-start gap-1 overflow-x-auto rounded-xl border bg-card p-1 lg:flex">
           {navigation.map((item) => <TabsTrigger key={item.value} value={item.value} className="rounded-lg px-3 py-2 text-sm data-[state=active]:bg-orange-500 data-[state=active]:text-white data-[state=active]:shadow-sm"><item.icon className="mr-2 h-4 w-4" />{item.label}</TabsTrigger>)}
         </TabsList>
-        <TabsContent value="front-desk" className="mt-5"><FrontDeskPanel restaurantId={restaurantId} refreshKey={refreshKey} onOpenBooking={openBooking} /></TabsContent>
-        <TabsContent value="bookings" className="mt-5"><BookingsPanel restaurantId={restaurantId} canManage={permissions.bookings} refreshKey={refreshKey} onOpenBooking={openBooking} onChanged={changed} /></TabsContent>
-        <TabsContent value="inventory" className="mt-5"><InventoryPanel key={inventorySetupRequest} initialMode={inventorySetupRequest ? "manage" : "book"} restaurantId={restaurantId} canManage={can("hotel.inventory.manage")} canManageHousekeeping={can("hotel.housekeeping.manage")} refreshKey={refreshKey} onChanged={changed} /></TabsContent>
-        <TabsContent value="rates" className="mt-5"><RatesPanel key={ratesSetupRequest} initialSection={ratesSection} restaurantId={restaurantId} canManageRates={can("hotel.rates.manage")} canManageSettings={can("hotel.manage")} refreshKey={refreshKey} onChanged={changed} /></TabsContent>
-        {can("hotel.housekeeping.view") ? <TabsContent value="housekeeping" className="mt-5"><HousekeepingPanel restaurantId={restaurantId} canManage={can("hotel.housekeeping.manage")} refreshKey={refreshKey} onChanged={changed} /></TabsContent> : null}
-        {can("hotel.view") && can("reports.analytics.view") ? <TabsContent value="room-orders" className="mt-5"><RoomOrderAnalyticsPanel restaurantId={restaurantId} refreshKey={refreshKey} /></TabsContent> : null}
-        {can("hotel.view") && can("finance.income.view") ? <TabsContent value="finance" className="mt-5"><FinancePanel restaurantId={restaurantId} refreshKey={refreshKey} /></TabsContent> : null}
+        <TabsContent value="front-desk" className="mt-5"><FrontDeskPanel restaurantId={restaurantId} refreshKey={refreshKeys["front-desk"] ?? 0} onOpenBooking={openBooking} /></TabsContent>
+        <TabsContent value="bookings" className="mt-5"><BookingsPanel restaurantId={restaurantId} canManage={permissions.bookings} refreshKey={refreshKeys["bookings"] ?? 0} onOpenBooking={openBooking} onChanged={() => changed("bookings")} /></TabsContent>
+        <TabsContent value="inventory" className="mt-5"><InventoryPanel key={inventorySetupRequest} initialMode={inventorySetupRequest ? "manage" : "book"} restaurantId={restaurantId} canManage={can("hotel.inventory.manage")} canManageHousekeeping={can("hotel.housekeeping.manage")} refreshKey={refreshKeys["inventory"] ?? 0} onChanged={(configuration) => changed("inventory", configuration)} /></TabsContent>
+        <TabsContent value="rates" className="mt-5"><RatesPanel key={ratesSetupRequest} initialSection={ratesSection} restaurantId={restaurantId} canManageRates={can("hotel.rates.manage")} canManageSettings={can("hotel.manage")} refreshKey={refreshKeys["rates"] ?? 0} onChanged={(configuration) => changed("rates", configuration)} /></TabsContent>
+        {can("hotel.housekeeping.view") ? <TabsContent value="housekeeping" className="mt-5"><HousekeepingPanel restaurantId={restaurantId} canManage={can("hotel.housekeeping.manage")} refreshKey={refreshKeys["housekeeping"] ?? 0} onChanged={() => changed("housekeeping")} /></TabsContent> : null}
+        {can("hotel.view") && can("reports.analytics.view") ? <TabsContent value="room-orders" className="mt-5"><RoomOrderAnalyticsPanel restaurantId={restaurantId} refreshKey={refreshKeys["room-orders"] ?? 0} /></TabsContent> : null}
+        {can("hotel.view") && can("finance.income.view") ? <TabsContent value="finance" className="mt-5"><FinancePanel restaurantId={restaurantId} refreshKey={refreshKeys["finance"] ?? 0} /></TabsContent> : null}
         {can("hotel.view") && can("reports.dayclose.view") ? (
           <TabsContent value="daybook" className="mt-5">
             <section className="mx-auto max-w-4xl rounded-3xl border bg-card p-6 shadow-sm sm:p-8">
@@ -204,9 +216,9 @@ export default function HotelPmsPage() {
             </section>
           </TabsContent>
         ) : null}
-        {can("hotel.view") && can("hotel.night_audit.run") ? <TabsContent value="night-audit" className="mt-5"><NightAuditPanel restaurantId={restaurantId} canRun refreshKey={refreshKey} onChanged={changed} /></TabsContent> : null}
+        {can("hotel.view") && can("hotel.night_audit.run") ? <TabsContent value="night-audit" className="mt-5"><NightAuditPanel restaurantId={restaurantId} canRun refreshKey={refreshKeys["night-audit"] ?? 0} onChanged={() => changed("night-audit")} /></TabsContent> : null}
       </Tabs>
-      <BookingDetailDialog bookingId={selectedBookingId} open={detailOpen} onOpenChange={setDetailOpen} permissions={permissions} onChanged={changed} />
+      <BookingDetailDialog key={`booking:${restaurantId}`} bookingId={selectedBookingId} open={detailOpen} onOpenChange={setDetailOpen} permissions={permissions} onChanged={() => changed()} />
       </AppPage>
 
       <nav aria-label="Hotel workspace navigation" className="fixed inset-x-0 bottom-[calc(4.0625rem+max(env(safe-area-inset-bottom),0.5rem))] z-40 border-t bg-background/95 px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-2 backdrop-blur lg:hidden">

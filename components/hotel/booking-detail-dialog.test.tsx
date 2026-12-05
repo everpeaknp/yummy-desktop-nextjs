@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -260,6 +261,33 @@ describe("booking details", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Room service could not be loaded",
     );
+  });
+
+  it("keeps the selected tab, scroll container and bill visible while a stay refresh is pending or fails", async () => {
+    show();
+    await manage();
+    const panel = screen.getByRole("tabpanel");
+    panel.scrollTop = 120;
+    await userEvent.click(screen.getByText("Extend stay", { selector: "summary" }));
+    fireEvent.change(screen.getByLabelText("New departure date"), { target: { value: "2099-12-10" } });
+    let reject!: (reason: Error) => void;
+    mocks.getBooking.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    mocks.extendStay.mockResolvedValueOnce(stay);
+    fireEvent.click(screen.getByRole("button", { name: "Extend stay" }));
+    await screen.findByText("Updating booking…");
+    expect(screen.getByRole("tabpanel")).toBe(panel);
+    expect(panel.scrollTop).toBe(120);
+    expect(screen.getByText("Kriti Rana")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Check out" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add payment" })).toBeDisabled();
+    await act(async () => reject(new Error("Offline")));
+    expect(screen.getByRole("alert")).toHaveTextContent("Failed to load booking");
+    expect(screen.getByRole("tabpanel")).toBe(panel);
+    expect(screen.getByRole("button", { name: "Check out" })).toBeDisabled();
+    screen.getAllByRole("button", { name: "Close" }).forEach((button) => expect(button).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Check out" })).toBeEnabled());
+    expect(screen.getByRole("tabpanel")).toBe(panel);
   });
 
   it("keeps primary actions visible while separating bill and room service from the overview", async () => {

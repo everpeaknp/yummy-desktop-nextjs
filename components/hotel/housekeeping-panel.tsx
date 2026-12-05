@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -34,9 +34,14 @@ export function HousekeepingPanel({ restaurantId, canManage, refreshKey, onChang
   const [retryKey, setRetryKey] = useState(0);
   const [workingId, setWorkingId] = useState<number | null>(null);
   const [view, setView] = useState<"current" | "history">("current");
+  const loadedScope = useRef<string | null>(null);
+  const requestId = useRef(0);
+  const scope = `${restaurantId}:${view}:${view === "history" ? businessDate : "current"}`;
+  const initialLoading = loading && loadedScope.current !== scope;
 
   useEffect(() => {
     let active = true;
+    const request = ++requestId.current;
     setLoading(true);
     setLoadError(null);
     setActionError(null);
@@ -44,16 +49,17 @@ export function HousekeepingPanel({ restaurantId, canManage, refreshKey, onChang
       hotelPmsApi.listRooms(restaurantId),
       view === "history" ? hotelPmsApi.listHousekeeping(restaurantId, businessDate) : Promise.resolve([]),
     ]).then(([nextRooms, nextTasks]) => {
-      if (!active) return;
+      if (!active || request !== requestId.current) return;
+      loadedScope.current = scope;
       setRooms(nextRooms);
       setTasks(nextTasks);
     }).catch((error) => {
-      if (active) setLoadError(getApiErrorMessage(error, "We couldn't load housekeeping. Try again."));
+      if (active && request === requestId.current) setLoadError(getApiErrorMessage(error, "We couldn't load housekeeping. Try again."));
     }).finally(() => {
-      if (active) setLoading(false);
+      if (active && request === requestId.current) setLoading(false);
     });
     return () => { active = false; };
-  }, [restaurantId, businessDate, view, refreshKey, retryKey]);
+  }, [restaurantId, businessDate, view, refreshKey, retryKey, scope]);
 
   const currentRooms = useMemo(() => {
     const order = { dirty: 0, cleaning: 1, clean: 2, inspected: 3 };
@@ -65,6 +71,9 @@ export function HousekeepingPanel({ restaurantId, canManage, refreshKey, onChang
   const counts = useMemo(() => housekeepingBoardCounts(rooms), [rooms]);
 
   const advance = async (room: HotelRoom, status: HotelRoom["housekeeping_status"]) => {
+    // Ignore a read started before this mutation, so it cannot restore an old version.
+    requestId.current += 1;
+    setLoading(false);
     setWorkingId(room.id);
     setActionError(null);
     try {
@@ -86,7 +95,7 @@ export function HousekeepingPanel({ restaurantId, canManage, refreshKey, onChang
         {view === "history" ? <Input aria-label="Housekeeping history date" className="h-11 w-full rounded-xl sm:w-44" type="date" value={businessDate} onChange={(event) => setBusinessDate(event.target.value)} /> : null}
       </div>
 
-      {!loading && !loadError ? (
+      {loadedScope.current === scope ? (
         <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-4" aria-label="Current housekeeping counts">
           {Object.entries(counts).map(([label, value]) => (
             <Card key={label} className="shadow-none">
@@ -113,11 +122,11 @@ export function HousekeepingPanel({ restaurantId, canManage, refreshKey, onChang
       </div>
 
       {actionError ? <div role="alert" className="space-y-2 text-sm text-destructive"><p>{actionError}</p><Button variant="outline" onClick={() => setRetryKey((key) => key + 1)}>Refresh housekeeping</Button></div> : null}
-      {loading ? (
+      {loadError ? <div role="alert" className="space-y-3 rounded-xl border p-5 text-sm"><p>{loadError}</p><Button variant="outline" onClick={() => setRetryKey((key) => key + 1)}>Try again</Button></div> : null}
+      {loading && !initialLoading ? <p role="status" className="sr-only">Updating housekeeping…</p> : null}
+      {initialLoading ? (
         <div className="flex min-h-64 items-center justify-center" role="status" aria-label="Loading housekeeping"><Loader2 aria-hidden="true" className="h-7 w-7 animate-spin motion-reduce:animate-none" /></div>
-      ) : loadError ? (
-        <div role="alert" className="space-y-3 rounded-xl border p-5 text-sm"><p>{loadError}</p><Button variant="outline" onClick={() => setRetryKey((key) => key + 1)}>Try again</Button></div>
-      ) : view === "current" ? (
+      ) : loadedScope.current !== scope ? null : view === "current" ? (
         currentRooms.length ? <div className="grid gap-2.5 md:grid-cols-2 xl:grid-cols-3">
           {currentRooms.map((room) => {
             const action = nextHousekeepingAction[room.housekeeping_status];
@@ -130,7 +139,7 @@ export function HousekeepingPanel({ restaurantId, canManage, refreshKey, onChang
               </CardHeader>
               <CardContent className="space-y-3 p-4 pt-2">
                 <HotelStatusBadge value={room.service_status} />
-                {canManage && action ? <Button className="w-full" variant={action.status === "inspected" ? "default" : "outline"} disabled={workingId !== null} onClick={() => void advance(room, action.status)}>
+                {canManage && action ? <Button className="w-full" variant={action.status === "inspected" ? "default" : "outline"} disabled={workingId !== null || Boolean(loadError)} onClick={() => void advance(room, action.status)}>
                   {workingId === room.id ? <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" /> : null}{action.label}
                 </Button> : null}
               </CardContent>

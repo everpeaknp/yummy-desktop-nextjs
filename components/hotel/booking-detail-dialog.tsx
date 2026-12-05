@@ -102,7 +102,7 @@ export function BookingDetailDialog({
   );
   const [assignments, setAssignments] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState(false);
-  const [working, setWorking] = useState(false);
+  const [actionWorking, setWorking] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
@@ -128,32 +128,31 @@ export function BookingDetailDialog({
   const [undoReason, setUndoReason] = useState("");
   const [undoError, setUndoError] = useState("");
   const loadRequest = useRef(0);
+  const loadedBookingId = useRef<number | null>(null);
+  const working = actionWorking || loading || Boolean(loadError) || loadedBookingId.current !== bookingId;
 
   const load = useCallback(async () => {
     if (!bookingId) return;
     const request = ++loadRequest.current;
     setLoading(true);
     setLoadError("");
-    setRoomOrdersError(false);
-    setBillQuote(null);
-    setPaymentQuote(null);
     try {
       const nextBooking = await hotelPmsApi.getBooking(bookingId);
       if (request !== loadRequest.current) return;
-      setBooking(nextBooking);
-      setAssignments({});
       let nextStay: HotelStay | null = null;
+      let nextRoomOrders: HotelRoomOrder[] = [];
+      let nextBillQuote: HotelFolioPaymentQuote | null = null;
+      let nextRoomOrdersError = false;
       if (["checked_in", "checked_out"].includes(nextBooking.status)) {
         nextStay = await hotelPmsApi.getBookingStay(bookingId);
       }
       if (request !== loadRequest.current) return;
-      setStay(nextStay);
       if (nextStay) {
         const activeFolio = nextStay.folios[0];
-        const [nextRoomOrders, nextBillQuote] = await Promise.all([
+        [nextRoomOrders, nextBillQuote] = await Promise.all([
           hotelPmsApi.listStayRoomOrders(nextStay.id).catch((error) => {
             if (request !== loadRequest.current) return [];
-            setRoomOrdersError(true);
+            nextRoomOrdersError = true;
             toast.error(
               getApiErrorMessage(error, "Could not refresh room service"),
             );
@@ -178,11 +177,6 @@ export function BookingDetailDialog({
             : Promise.resolve(null),
         ]);
         if (request !== loadRequest.current) return;
-        setRoomOrders(nextRoomOrders);
-        setBillQuote(nextBillQuote);
-      } else {
-        setRoomOrders([]);
-        setBillQuote(null);
       }
       const currentDay = hotelDate(new Date());
       const arrival = nextStay ? currentDay : nextBooking.arrival_date;
@@ -197,6 +191,14 @@ export function BookingDetailDialog({
         { exclude_booking_id: nextBooking.id },
       );
       if (request !== loadRequest.current) return;
+      loadedBookingId.current = bookingId;
+      setBooking(nextBooking);
+      setStay(nextStay);
+      setAssignments({});
+      setRoomOrders(nextRoomOrders);
+      setRoomOrdersError(nextRoomOrdersError);
+      setBillQuote(nextBillQuote);
+      setPaymentQuote(null);
       setAvailability(nextAvailability);
       const active = nextStay?.assignments.find(
         (assignment) => !assignment.released_at,
@@ -501,7 +503,7 @@ export function BookingDetailDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!working) onOpenChange(next);
+        if (!actionWorking) onOpenChange(next);
       }}
     >
       <DialogContent
@@ -514,7 +516,7 @@ export function BookingDetailDialog({
             Manage the guest’s stay, bill, and room service.
           </DialogDescription>
         </DialogHeader>
-        {loading ? (
+        {loadedBookingId.current !== bookingId && !loadError ? (
           <div
             role="status"
             className="flex min-h-0 flex-1 items-center justify-center gap-2"
@@ -525,7 +527,7 @@ export function BookingDetailDialog({
             />
             Loading booking…
           </div>
-        ) : loadError || !booking ? (
+        ) : !booking || loadedBookingId.current !== bookingId ? (
           <div
             role="alert"
             className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center"
@@ -537,6 +539,13 @@ export function BookingDetailDialog({
           </div>
         ) : (
           <>
+            {loadError ? (
+              <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-3 text-sm text-destructive">
+                <p className="break-words">{loadError}</p>
+                <Button className="min-h-11" variant="outline" disabled={loading} onClick={() => void load()}>Try again</Button>
+              </div>
+            ) : null}
+            {loading ? <p role="status" className="sr-only">Updating booking…</p> : null}
             <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 px-5 py-4 sm:px-6">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1249,12 +1258,12 @@ export function BookingDetailDialog({
           <Button
             variant="ghost"
             className="hidden sm:inline-flex"
-            disabled={working}
+            disabled={actionWorking}
             onClick={() => onOpenChange(false)}
           >
             Close
           </Button>
-          {!loading && !loadError && activeStay ? (
+          {loadedBookingId.current === bookingId && activeStay ? (
             <div className="flex flex-wrap gap-2">
               {permissions.folioEdit &&
               billSummary &&

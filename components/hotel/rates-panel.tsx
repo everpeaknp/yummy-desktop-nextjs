@@ -27,7 +27,7 @@ interface Props {
   canManageRates: boolean;
   canManageSettings: boolean;
   refreshKey: number;
-  onChanged: () => void;
+  onChanged: (configuration?: boolean) => void;
 }
 
 export function RatesPanel({ restaurantId, canManageRates, canManageSettings, refreshKey, onChanged, initialSection = "pricing" }: Props) {
@@ -84,7 +84,7 @@ export function RatesPanel({ restaurantId, canManageRates, canManageSettings, re
         allow_overbooking: settings.allow_overbooking,
         require_clean_room_for_checkin: settings.require_clean_room_for_checkin,
       }));
-      toast.success("Hotel settings saved"); onChanged();
+      toast.success("Hotel settings saved"); onChanged(true);
     } catch (error) { toast.error(getApiErrorMessage(error, "We couldn't save these settings")); }
     finally { setSaving(false); }
   };
@@ -105,7 +105,7 @@ export function RatesPanel({ restaurantId, canManageRates, canManageSettings, re
       });
       setRatePlans((current) => [...current, plan]); setRatePlanId(String(plan.id));
       setPlanCode(""); setPlanName(""); setPolicy(""); setRefundable(true); setEarlyDeparturePolicy("refund_unused"); setEarlyDepartureValue("");
-      toast.success("Booking option added"); onChanged();
+      toast.success("Booking option added"); onChanged(true);
     } catch (error) { toast.error(getApiErrorMessage(error, "We couldn't add the booking option")); }
     finally { setSaving(false); }
   };
