@@ -487,6 +487,46 @@ export interface HotelFolioEntryInput {
   metadata?: Record<string, unknown>;
 }
 
+export interface HotelBookingUpdateInput {
+  version: number;
+  reason: string;
+  primary_guest_name: string;
+  primary_guest_phone: string | null;
+  primary_guest_email: string | null;
+  customer_id?: number | null;
+  source: string;
+  special_requests: string | null;
+  notes: string | null;
+}
+
+export interface HotelBookingRevisionInput {
+  version: number;
+  arrival_date: string;
+  departure_date: string;
+  reason: string;
+  rooms: Array<{
+    id: number; room_type_id: number; assigned_room_id: number | null; rate_plan_id: number;
+    adults: number; children: number; keep_booked_rates: boolean; expected_nightly_rates: number[];
+    rate_adjustment?: HotelBookingCreateInput["rooms"][number]["rate_adjustment"];
+  }>;
+}
+
+export interface HotelStayRateRevisionInput {
+  booking_version: number;
+  stay_version: number;
+  booking_room_id: number;
+  effective_date: string;
+  adjustment: NonNullable<HotelBookingCreateInput["rooms"][number]["rate_adjustment"]>;
+}
+
+export interface HotelStayShortenInput {
+  stay_version: number;
+  booking_version: number;
+  new_departure_date: string;
+  expected_removed_charges: number;
+  reason: string;
+}
+
 export function hotelMoney(value: string | number | null | undefined): number {
   const parsed = typeof value === "number" ? value : Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;

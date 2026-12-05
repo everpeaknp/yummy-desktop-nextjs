@@ -31,6 +31,7 @@ const api = vi.hoisted(() => ({
   createRoomType: vi.fn(),
   updateFloor: vi.fn(),
   updateBuilding: vi.fn(),
+  updateRoomStatus: vi.fn(),
 }));
 
 vi.mock("@/lib/hotel/api", async (importOriginal) => {
@@ -311,23 +312,24 @@ describe("InventoryPanel building-first room flow", () => {
       }),
     );
 
-    expect(await screen.findByText("Choose a room")).toBeTruthy();
+    await screen.findByText("Buildings and rooms");
     expect(screen.queryByText("Find a room")).toBeNull();
-    const overviewDoor = screen.getByLabelText("Room 101: Ready");
+    const overviewDoor = screen.getAllByLabelText("Room 101: Ready")[1];
     expect(overviewDoor.closest("svg")).toBeNull();
-    expect(overviewDoor.className).toContain("h-[140px]");
+    expect(overviewDoor.className).toContain("sm:h-[150px]");
     expect(overviewDoor.textContent).toContain("NPR 5,000.00");
     expect(
       screen.getByRole("button", { name: "Show Main building" }),
     ).toBeTruthy();
     fireEvent.click(overviewDoor);
+    fireEvent.click(await screen.findByRole("button", { name: "Book this room" }));
 
     expect((await screen.findByTestId("booking-form")).textContent).toContain(
       "Booking room 101",
     );
   });
 
-  it("keeps unavailable rooms on their floor with cleaning status and disables new bookings", async () => {
+  it("keeps unavailable rooms visible and opens read-only status without allowing a new booking", async () => {
     const reservedRoom: HotelRoom = {
       ...upperRoom,
       number: "302",
@@ -347,19 +349,28 @@ describe("InventoryPanel building-first room flow", () => {
     // Both responsive maps must retain the booked room and its cleaning state.
     expect(unavailableDoors).toHaveLength(2);
     for (const door of unavailableDoors) {
-      expect(door).toBeDisabled();
+      expect(door).toBeEnabled();
       expect(door).toHaveTextContent("Needs cleaning");
       expect(door).toHaveTextContent("Unavailable for stay");
-      fireEvent.click(door);
     }
     expect(screen.queryByText("No rooms on this floor")).toBeNull();
     expect(screen.queryByTestId("booking-form")).toBeNull();
     expect(screen.getByText("1 available")).toBeTruthy();
     expect(screen.getAllByText("1 available for this stay")).toHaveLength(2);
 
+    unavailableDoors[0].focus();
+    fireEvent.click(unavailableDoors[0]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Needs cleaning")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Book this room" })).toBeDisabled();
+    expect(within(dialog).queryByRole("combobox")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(unavailableDoors[0]).toHaveFocus());
+
     const availableDoor = screen.getAllByRole("button", { name: "Room 101: Ready" })[0];
     expect(availableDoor).toBeEnabled();
     fireEvent.click(availableDoor);
+    fireEvent.click(await screen.findByRole("button", { name: "Book this room" }));
     expect(await screen.findByTestId("booking-form")).toHaveTextContent("Booking room 101");
   });
 
@@ -374,7 +385,7 @@ describe("InventoryPanel building-first room flow", () => {
     }));
     const doors = await screen.findAllByRole("button", { name: "Room 101: Ready, Unavailable for stay" });
     expect(doors).toHaveLength(2);
-    doors.forEach((door) => expect(door).toBeDisabled());
+    doors.forEach((door) => expect(door).toBeEnabled());
     expect(screen.getByText("0 available")).toBeTruthy();
     expect(screen.queryByText("No rooms on this floor")).toBeNull();
 
@@ -397,8 +408,53 @@ describe("InventoryPanel building-first room flow", () => {
     expect(screen.queryAllByRole("button", { name: /^Room 10[12]:/ })).toHaveLength(0);
     expect(screen.getByText("0 available")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Clear$/ }));
-    screen.getAllByRole("button", { name: "Room 102: Ready, Unavailable for stay" }).forEach((door) => expect(door).toBeDisabled());
+    screen.getAllByRole("button", { name: "Room 102: Ready, Unavailable for stay" }).forEach((door) => expect(door).toBeEnabled());
     expect(screen.getByText("1 available")).toBeTruthy();
+  });
+
+  it("lets housekeeping staff advance a reserved room directly from its tile without releasing the booking", async () => {
+    let currentRoom: HotelRoom = { ...upperRoom, number: "302", housekeeping_status: "dirty" };
+    api.listRooms.mockImplementation(async () => [room, currentRoom]);
+    api.listFloors.mockResolvedValue([floor, upperFloor]);
+    api.updateRoomStatus.mockImplementation(async (_id, _version, values) => {
+      currentRoom = { ...currentRoom, ...values, version: currentRoom.version + 1 };
+      return currentRoom;
+    });
+    const onChanged = vi.fn();
+    render(createElement(InventoryPanel, {
+      restaurantId: 9, canManage: false, canManageHousekeeping: true, refreshKey: 0, onChanged,
+    }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Room 302: Needs cleaning, Unavailable for stay" }))[0]);
+    const actions = ["Start cleaning", "Finish cleaning", "Mark room ready"];
+    for (let index = 0; index < actions.length; index += 1) {
+      fireEvent.click(await screen.findByRole("button", { name: actions[index] }));
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(index + 1));
+      expect(screen.getByRole("button", { name: "Book this room" })).toBeDisabled();
+    }
+    expect(api.updateRoomStatus.mock.calls).toEqual([
+      [upperRoom.id, 1, { housekeeping_status: "cleaning" }],
+      [upperRoom.id, 2, { housekeeping_status: "clean" }],
+      [upperRoom.id, 3, { housekeeping_status: "inspected" }],
+    ]);
+    expect(screen.queryByTestId("booking-form")).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Housekeeping status" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "Needs cleaning" }));
+    await waitFor(() => expect(api.updateRoomStatus).toHaveBeenLastCalledWith(upperRoom.id, 4, { housekeeping_status: "dirty" }));
+  });
+
+  it("keeps the room dialog open and shows a failed status save without changing the status", async () => {
+    const dirtyRoom = { ...room, housekeeping_status: "dirty" as const };
+    api.listRooms.mockResolvedValue([dirtyRoom]);
+    api.updateRoomStatus.mockRejectedValueOnce({ response: { data: { detail: "Status changed elsewhere. Refresh and try again." } } });
+    render(createElement(InventoryPanel, {
+      restaurantId: 9, canManage: true, refreshKey: 0, onChanged: vi.fn(),
+    }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Room 101: Needs cleaning" }))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "Start cleaning" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Status changed elsewhere");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start cleaning" })).toBeEnabled();
   });
 
   it("opens floor management without opening a booking", async () => {
@@ -411,25 +467,25 @@ describe("InventoryPanel building-first room flow", () => {
       }),
     );
 
-    await screen.findByText("Choose a room");
+    await screen.findByText("Buildings and rooms");
     fireEvent.click(
       await screen.findByRole("button", { name: "Manage property" }),
     );
     expect(document.querySelector('[data-floor-room-plan="10"]')).toBeTruthy();
     expect(
       screen
-        .getByLabelText("Room 101: Ready")
+        .getAllByLabelText("Room 101: Ready")[0]
         .hasAttribute("data-hotel-room-door"),
     ).toBe(true);
-    const focusedDoor = screen.getByLabelText("Room 101: Ready");
+    const focusedDoor = screen.getAllByLabelText("Room 101: Ready")[0];
     expect(focusedDoor.closest("svg")).toBeNull();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Edit Ground floor" }),
+      (await screen.findAllByRole("button", { name: "Edit Ground floor" }))[0],
     );
 
-    expect(await screen.findByText("Edit Ground floor")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Save floor details" })).toBeTruthy();
     expect(screen.queryByTestId("booking-form")).toBeNull();
-    const editorDoor = screen.getByLabelText("Room 101: Ready");
+    const editorDoor = screen.getAllByLabelText("Room 101: Ready")[0];
     expect(editorDoor.hasAttribute("data-hotel-room-door")).toBe(true);
     expect(document.querySelector('[data-floor-room-plan="10"]')).toBeTruthy();
     expect(editorDoor.closest("svg")).toBeNull();
@@ -465,25 +521,25 @@ describe("InventoryPanel building-first room flow", () => {
     );
 
     expect(
-      await screen.findByRole("button", { name: "Room 201: Ready" }),
-    ).toBeTruthy();
+      await screen.findAllByRole("button", { name: "Room 201: Ready" }),
+    ).toHaveLength(2);
     expect(
-      screen.getByRole("button", { name: "Room 101: Ready" }),
-    ).toBeTruthy();
+      screen.getAllByRole("button", { name: "Room 101: Ready" }),
+    ).toHaveLength(2);
     expect(
-      screen.getByRole("button", { name: "Room 301: Ready" }),
-    ).toBeTruthy();
+      screen.getAllByRole("button", { name: "Room 301: Ready" }),
+    ).toHaveLength(2);
 
     fireEvent.click(
       screen.getByRole("button", { name: "Show Main building" }),
     );
 
     expect(
-      screen.getByRole("button", { name: "Room 101: Ready" }),
-    ).toBeTruthy();
+      screen.getAllByRole("button", { name: "Room 101: Ready" }),
+    ).toHaveLength(2);
     expect(
-      screen.getByRole("button", { name: "Room 201: Ready" }),
-    ).toBeTruthy();
+      screen.getAllByRole("button", { name: "Room 201: Ready" }),
+    ).toHaveLength(2);
     expect(
       screen.queryByRole("button", { name: "Room 301: Ready" }),
     ).toBeNull();
@@ -499,12 +555,12 @@ describe("InventoryPanel building-first room flow", () => {
       }),
     );
 
-    await screen.findByText("Choose a room");
+    await screen.findByText("Buildings and rooms");
     fireEvent.click(
       await screen.findByRole("button", { name: "Manage property" }),
     );
     fireEvent.click(
-      await screen.findByRole("button", { name: "Edit Ground floor" }),
+      (await screen.findAllByRole("button", { name: "Edit Ground floor" }))[0],
     );
     fireEvent.click(
       await screen.findByRole("button", { name: "Arrange rooms" }),
@@ -553,12 +609,12 @@ describe("InventoryPanel building-first room flow", () => {
       }),
     );
 
-    await screen.findByText("Choose a room");
+    await screen.findByText("Buildings and rooms");
     fireEvent.click(
       await screen.findByRole("button", { name: "Manage property" }),
     );
     fireEvent.click(
-      await screen.findByRole("button", { name: "Edit Ground floor" }),
+      (await screen.findAllByRole("button", { name: "Edit Ground floor" }))[0],
     );
     fireEvent.click(
       await screen.findByRole("button", { name: "Arrange rooms" }),
@@ -604,7 +660,7 @@ describe("InventoryPanel building-first room flow", () => {
       }),
     );
 
-    await screen.findByText("Choose a room");
+    await screen.findByText("Buildings and rooms");
     fireEvent.click(
       await screen.findByRole("button", { name: "Manage property" }),
     );
@@ -615,14 +671,14 @@ describe("InventoryPanel building-first room flow", () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    fireEvent.click(screen.getByLabelText("Room 101: Ready"));
+    fireEvent.click(screen.getAllByLabelText("Room 101: Ready")[0]);
     expect(
       await screen.findByRole("button", { name: "Remove room" }),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     fireEvent.click(
-      await screen.findByRole("button", { name: "Edit Ground floor" }),
+      (await screen.findAllByRole("button", { name: "Edit Ground floor" }))[0],
     );
     expect(
       await screen.findByRole("button", { name: "Remove floor" }),

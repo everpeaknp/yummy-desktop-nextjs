@@ -23,6 +23,17 @@ beforeEach(() => {
 });
 
 describe("hotelPmsApi", () => {
+  it("uses the existing booking PATCH and versioned revision endpoints", async () => {
+    const details = { version:5,reason:"Name correction",primary_guest_name:"Mina",primary_guest_phone:null,primary_guest_email:null,source:"direct",notes:null,special_requests:null };
+    await hotelPmsApi.updateBooking(2,details);
+    expect(mocked.patch).toHaveBeenCalledWith("/hotel/v2/bookings/2",details);
+    const revision = {version:5,arrival_date:"2026-12-05",departure_date:"2026-12-07",reason:"Room change",rooms:[]};
+    await hotelPmsApi.reviseBooking(2,revision);
+    expect(mocked.post).toHaveBeenCalledWith("/hotel/v2/bookings/2/revise",revision);
+    const rate = {booking_version:5,stay_version:3,booking_room_id:7,effective_date:"2026-12-06",adjustment:{mode:"custom" as const,value:80,reason:"Agreed rate",expected_nightly_rates:[95]}};
+    await hotelPmsApi.reviseStayRate(4,rate);
+    expect(mocked.post).toHaveBeenCalledWith("/hotel/v2/stays/4/revise-rate",rate);
+  });
   it("sends both versions and the correction reason when undoing check-in", async () => {
     await hotelPmsApi.undoCheckIn(4, 3, 5, "Wrong guest selected");
     expect(mocked.post).toHaveBeenCalledWith("/hotel/v2/stays/4/undo-check-in", {
@@ -285,6 +296,12 @@ describe("hotelPmsApi", () => {
         params: { restaurant_id: 9, business_date: "2026-08-12" },
       },
     );
+  });
+
+  it("sends an extension correction with versions, preview amount and reason", async () => {
+    const payload = { stay_version: 3, booking_version: 5, new_departure_date: "2026-12-07", expected_removed_charges: 205, reason: "Accidental extension" };
+    await hotelPmsApi.shortenStay(4, payload);
+    expect(mocked.post).toHaveBeenCalledWith("/hotel/v2/stays/4/shorten", payload);
   });
 
   it("uses explicit PMS context for room orders and ledger-backed hotel finance", async () => {

@@ -18,7 +18,10 @@ import {
   roomTypeSelectionCount,
   UNASSIGNED_HOTEL_ROOM,
 } from "@/lib/hotel/booking-draft";
-import type { HotelAvailability } from "@/lib/hotel/types";
+import type {
+  HotelAvailability,
+  HotelAvailabilityRateOption,
+} from "@/lib/hotel/types";
 import { hotelRateContractLabel } from "@/lib/hotel/rate-plan";
 import { hotelCurrency } from "./hotel-ui";
 
@@ -28,18 +31,38 @@ interface Props {
   onChange: (rooms: HotelRoomBookingDraft[]) => void;
   disabled?: boolean;
   canAdjustRate?: boolean;
+  allowRoomCountChanges?: boolean;
+  showOccupants?: boolean;
+  rateOptionForRoom?: (
+    room: HotelRoomBookingDraft,
+    option: HotelAvailabilityRateOption,
+  ) => HotelAvailabilityRateOption;
 }
 
-export function BookingRoomsEditor({ availability, rooms, onChange, disabled = false, canAdjustRate = false }: Props) {
+export function BookingRoomsEditor({
+  availability,
+  rooms,
+  onChange,
+  disabled = false,
+  canAdjustRate = false,
+  allowRoomCountChanges = true,
+  showOccupants = true,
+  rateOptionForRoom,
+}: Props) {
   const update = (key: string, values: Partial<HotelRoomBookingDraft>) =>
-    onChange(rooms.map((room) => (room.key === key ? { ...room, ...values } : room)));
+    onChange(
+      rooms.map((room) => (room.key === key ? { ...room, ...values } : room)),
+    );
   const selectedPhysicalRooms = new Set(
     rooms
       .map((room) => room.assignedRoomId)
       .filter((roomId) => roomId !== UNASSIGNED_HOTEL_ROOM),
   );
   const availableInventory =
-    availability?.room_types.reduce((total, row) => total + row.available_inventory, 0) ?? 0;
+    availability?.room_types.reduce(
+      (total, row) => total + row.available_inventory,
+      0,
+    ) ?? 0;
   const canAdd = rooms.length < availableInventory;
 
   return (
@@ -48,43 +71,53 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
         <div className="min-w-0">
           <p className="text-sm font-medium">Rooms</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Add every room in this booking. All charges will appear on one guest bill.
+            {allowRoomCountChanges
+              ? "Add every room in this booking. All charges will appear on one guest bill."
+              : "Update existing booked rooms. Named guests are preserved."}
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="shrink-0"
-          disabled={disabled || !canAdd || !availability}
-          onClick={() => {
-            const firstAvailable = availability?.room_types.find(
-              (row) =>
-                roomTypeSelectionCount(rooms, String(row.room_type.id)) < row.available_inventory,
-            );
-            onChange([
-              ...rooms,
-              newHotelRoomDraft(
-                `room-${Date.now()}-${rooms.length}`,
-                firstAvailable ? String(firstAvailable.room_type.id) : "",
-                firstAvailable?.rate_options[0]
-                  ? String(firstAvailable.rate_options[0].rate_plan.id)
-                  : "",
-              ),
-            ]);
-          }}
-        >
-          <Plus aria-hidden="true" className="mr-2 h-4 w-4" />Add room
-        </Button>
+        {allowRoomCountChanges ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            disabled={disabled || !canAdd || !availability}
+            onClick={() => {
+              const firstAvailable = availability?.room_types.find(
+                (row) =>
+                  roomTypeSelectionCount(rooms, String(row.room_type.id)) <
+                  row.available_inventory,
+              );
+              onChange([
+                ...rooms,
+                newHotelRoomDraft(
+                  `room-${Date.now()}-${rooms.length}`,
+                  firstAvailable ? String(firstAvailable.room_type.id) : "",
+                  firstAvailable?.rate_options[0]
+                    ? String(firstAvailable.rate_options[0].rate_plan.id)
+                    : "",
+                ),
+              ]);
+            }}
+          >
+            <Plus aria-hidden="true" className="mr-2 h-4 w-4" />
+            Add room
+          </Button>
+        ) : null}
       </div>
 
       {rooms.map((room, index) => {
         const selectedType = availability?.room_types.find(
           (row) => String(row.room_type.id) === room.roomTypeId,
         );
-        const selectedRate = selectedType?.rate_options.find(
+        const rawRate = selectedType?.rate_options.find(
           (option) => String(option.rate_plan.id) === room.ratePlanId,
         );
+        const selectedRate =
+          rawRate && rateOptionForRoom
+            ? rateOptionForRoom(room, rawRate)
+            : rawRate;
         const quote = quoteHotelRoomRate(room, selectedRate);
         const adjusted = room.rateMode !== "standard";
         const rateErrorId = `${room.key}-rate-error`;
@@ -95,7 +128,10 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
               !selectedPhysicalRooms.has(String(candidate.id)),
           ) ?? [];
         return (
-          <section key={room.key} className="min-w-0 rounded-xl border bg-muted/10 p-4">
+          <section
+            key={room.key}
+            className="min-w-0 rounded-xl border bg-muted/10 p-4"
+          >
             <div className="mb-4 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <span className="rounded-lg bg-orange-500/10 p-2 text-orange-600">
@@ -104,20 +140,29 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
                 <div>
                   <p className="font-semibold">Room {index + 1}</p>
                   <p className="text-xs text-muted-foreground">
-                    {selectedRate && quote.total !== null ? hotelCurrency(quote.total) : "Select room and rate"}
+                    {selectedRate && quote.total !== null
+                      ? hotelCurrency(quote.total)
+                      : "Select room and rate"}
                   </p>
                 </div>
               </div>
-              {rooms.length > 1 ? (
+              {allowRoomCountChanges && rooms.length > 1 ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   disabled={disabled}
                   aria-label={`Remove room ${index + 1}`}
-                  onClick={() => onChange(rooms.filter((candidate) => candidate.key !== room.key))}
+                  onClick={() =>
+                    onChange(
+                      rooms.filter((candidate) => candidate.key !== room.key),
+                    )
+                  }
                 >
-                  <Trash2 aria-hidden="true" className="h-4 w-4 text-destructive" />
+                  <Trash2
+                    aria-hidden="true"
+                    className="h-4 w-4 text-destructive"
+                  />
                 </Button>
               ) : null}
             </div>
@@ -144,7 +189,9 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
                     });
                   }}
                 >
-                  <SelectTrigger id={`${room.key}-type`}><SelectValue placeholder="Select room type" /></SelectTrigger>
+                  <SelectTrigger id={`${room.key}-type`}>
+                    <SelectValue placeholder="Select room type" />
+                  </SelectTrigger>
                   <SelectContent>
                     {availability?.room_types.map((row) => {
                       const usedElsewhere = roomTypeSelectionCount(
@@ -152,14 +199,18 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
                         String(row.room_type.id),
                         room.key,
                       );
-                      const selectable = usedElsewhere < row.available_inventory;
+                      const selectable =
+                        usedElsewhere < row.available_inventory;
                       return (
                         <SelectItem
                           key={row.room_type.id}
                           value={String(row.room_type.id)}
                           disabled={!selectable}
                         >
-                          {row.room_type.name} · {Math.max(0, row.available_inventory - usedElsewhere)} left · {hotelCurrency(row.stay_total)}
+                          {row.room_type.name} ·{" "}
+                          {Math.max(0, row.available_inventory - usedElsewhere)}{" "}
+                          left · {rateOptionForRoom ? "Standard " : ""}
+                          {hotelCurrency(row.stay_total)}
                         </SelectItem>
                       );
                     })}
@@ -170,23 +221,43 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
                 <Label htmlFor={`${room.key}-plan`}>Booking option</Label>
                 <Select
                   value={room.ratePlanId}
-                  disabled={disabled || !selectedType || selectedType.rate_options.length === 0}
-                  onValueChange={(value) => update(room.key, {
-                    ratePlanId: value, rateMode: "standard", rateValue: "", rateReason: "",
-                  })}
+                  disabled={
+                    disabled ||
+                    !selectedType ||
+                    selectedType.rate_options.length === 0
+                  }
+                  onValueChange={(value) =>
+                    update(room.key, {
+                      ratePlanId: value,
+                      rateMode: "standard",
+                      rateValue: "",
+                      rateReason: "",
+                    })
+                  }
                 >
-                  <SelectTrigger id={`${room.key}-plan`}><SelectValue placeholder="Select rate and checkout terms" /></SelectTrigger>
+                  <SelectTrigger id={`${room.key}-plan`}>
+                    <SelectValue placeholder="Select rate and checkout terms" />
+                  </SelectTrigger>
                   <SelectContent>
                     {selectedType?.rate_options.map((option) => (
-                      <SelectItem key={option.rate_plan.id} value={String(option.rate_plan.id)}>
-                        {option.rate_plan.name} · {hotelCurrency(option.stay_total)}
+                      <SelectItem
+                        key={option.rate_plan.id}
+                        value={String(option.rate_plan.id)}
+                      >
+                        {option.rate_plan.name} ·{" "}
+                        {hotelCurrency(
+                          rateOptionForRoom
+                            ? rateOptionForRoom(room, option).stay_total
+                            : option.stay_total,
+                        )}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
                 {selectedRate ? (
                   <p className="text-xs text-muted-foreground">
-                    Early checkout: {hotelRateContractLabel(
+                    Early checkout:{" "}
+                    {hotelRateContractLabel(
                       selectedRate.rate_plan.early_departure_policy,
                       selectedRate.rate_plan.early_departure_value,
                     )}
@@ -202,13 +273,22 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
                 <Select
                   value={room.assignedRoomId}
                   disabled={disabled || !selectedType}
-                  onValueChange={(value) => update(room.key, { assignedRoomId: value })}
+                  onValueChange={(value) =>
+                    update(room.key, { assignedRoomId: value })
+                  }
                 >
-                  <SelectTrigger id={`${room.key}-physical-room`}><SelectValue /></SelectTrigger>
+                  <SelectTrigger id={`${room.key}-physical-room`}>
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={UNASSIGNED_HOTEL_ROOM}>Assign later at front desk</SelectItem>
+                    <SelectItem value={UNASSIGNED_HOTEL_ROOM}>
+                      Assign later at front desk
+                    </SelectItem>
                     {physicalRooms.map((candidate) => (
-                      <SelectItem key={candidate.id} value={String(candidate.id)}>
+                      <SelectItem
+                        key={candidate.id}
+                        value={String(candidate.id)}
+                      >
                         Room {candidate.number}
                       </SelectItem>
                     ))}
@@ -224,7 +304,9 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
                   max={selectedType?.room_type.max_adults}
                   value={room.adults}
                   disabled={disabled}
-                  onChange={(event) => update(room.key, { adults: event.target.value })}
+                  onChange={(event) =>
+                    update(room.key, { adults: event.target.value })
+                  }
                 />
               </div>
               <div className="space-y-2">
@@ -236,7 +318,9 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
                   max={selectedType?.room_type.max_children}
                   value={room.children}
                   disabled={disabled}
-                  onChange={(event) => update(room.key, { children: event.target.value })}
+                  onChange={(event) =>
+                    update(room.key, { children: event.target.value })
+                  }
                 />
               </div>
             </div>
@@ -245,12 +329,28 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
               <div className="mt-4 space-y-3 border-t pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm tabular-nums">
-                    Standard stay price: <span className="font-medium">{hotelCurrency(quote.standardTotal)}</span>
+                    {rateOptionForRoom
+                      ? "Selected stay price:"
+                      : "Standard stay price:"}{" "}
+                    <span className="font-medium">
+                      {hotelCurrency(quote.standardTotal)}
+                    </span>
                   </p>
                   {canAdjustRate && !adjusted ? (
-                    <Button type="button" variant="outline" size="sm" disabled={disabled}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={disabled}
                       aria-label={`Adjust rate for room ${index + 1}`}
-                      onClick={() => update(room.key, { rateMode: "percent", rateValue: "", rateReason: "" })}>
+                      onClick={() =>
+                        update(room.key, {
+                          rateMode: "percent",
+                          rateValue: "",
+                          rateReason: "",
+                        })
+                      }
+                    >
                       Adjust rate
                     </Button>
                   ) : null}
@@ -259,57 +359,131 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
                   <>
                     <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="space-y-2">
-                        <Label htmlFor={`${room.key}-rate-mode`}>Rate for this booking</Label>
-                        <Select value={room.rateMode} disabled={disabled || !canAdjustRate}
-                          onValueChange={(value) => update(room.key, {
-                            rateMode: value as HotelRoomBookingDraft["rateMode"], rateValue: "", rateReason: "",
-                          })}>
-                          <SelectTrigger id={`${room.key}-rate-mode`}><SelectValue /></SelectTrigger>
+                        <Label htmlFor={`${room.key}-rate-mode`}>
+                          Rate for this booking
+                        </Label>
+                        <Select
+                          value={room.rateMode}
+                          disabled={disabled || !canAdjustRate}
+                          onValueChange={(value) =>
+                            update(room.key, {
+                              rateMode:
+                                value as HotelRoomBookingDraft["rateMode"],
+                              rateValue: "",
+                              rateReason: "",
+                            })
+                          }
+                        >
+                          <SelectTrigger id={`${room.key}-rate-mode`}>
+                            <SelectValue />
+                          </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="standard">Standard rate</SelectItem>
-                            <SelectItem value="percent">Percentage discount</SelectItem>
-                            <SelectItem value="custom">Custom nightly rate</SelectItem>
+                            <SelectItem value="standard">
+                              {rateOptionForRoom
+                                ? "Keep selected rate"
+                                : "Standard rate"}
+                            </SelectItem>
+                            <SelectItem value="percent">
+                              Percentage discount
+                            </SelectItem>
+                            <SelectItem value="custom">
+                              Custom nightly rate
+                            </SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
                       <div className="space-y-2">
                         <Label htmlFor={`${room.key}-rate-value`}>
-                          {room.rateMode === "percent" ? "Discount (%)" : "Agreed nightly rate"}
+                          {room.rateMode === "percent"
+                            ? "Discount (%)"
+                            : "Agreed nightly rate"}
                         </Label>
-                        <Input id={`${room.key}-rate-value`} name={`room-${index + 1}-rate-value`}
-                          type="number" inputMode="decimal" min={0}
-                          max={room.rateMode === "percent" ? 100 : 9999999999.99} step="0.01"
-                          autoComplete="off" value={room.rateValue} disabled={disabled || !canAdjustRate}
-                          aria-invalid={quote.total === null} aria-describedby={quote.error ? rateErrorId : undefined}
-                          onChange={(event) => update(room.key, { rateValue: event.target.value })} />
+                        <Input
+                          id={`${room.key}-rate-value`}
+                          name={`room-${index + 1}-rate-value`}
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          max={
+                            room.rateMode === "percent" ? 100 : 9999999999.99
+                          }
+                          step="0.01"
+                          autoComplete="off"
+                          value={room.rateValue}
+                          disabled={disabled || !canAdjustRate}
+                          aria-invalid={quote.total === null}
+                          aria-describedby={
+                            quote.error ? rateErrorId : undefined
+                          }
+                          onChange={(event) =>
+                            update(room.key, { rateValue: event.target.value })
+                          }
+                        />
                       </div>
                       <div className="space-y-2 sm:col-span-2">
-                        <Label htmlFor={`${room.key}-rate-reason`}>Reason for adjustment</Label>
-                        <Input id={`${room.key}-rate-reason`} name={`room-${index + 1}-rate-reason`}
-                          autoComplete="off" maxLength={500} required value={room.rateReason}
+                        <Label htmlFor={`${room.key}-rate-reason`}>
+                          Reason for adjustment
+                        </Label>
+                        <Input
+                          id={`${room.key}-rate-reason`}
+                          name={`room-${index + 1}-rate-reason`}
+                          autoComplete="off"
+                          maxLength={500}
+                          required
+                          value={room.rateReason}
                           disabled={disabled || !canAdjustRate}
                           aria-invalid={!!quote.error && quote.total !== null}
-                          aria-describedby={quote.error ? rateErrorId : undefined}
-                          onChange={(event) => update(room.key, { rateReason: event.target.value })} />
+                          aria-describedby={
+                            quote.error ? rateErrorId : undefined
+                          }
+                          onChange={(event) =>
+                            update(room.key, { rateReason: event.target.value })
+                          }
+                        />
                       </div>
                     </div>
-                    <p id={rateErrorId} className="text-xs text-destructive" aria-live="polite">{quote.error}</p>
-                    <div className="space-y-1 text-sm tabular-nums" aria-live="polite">
+                    <p
+                      id={rateErrorId}
+                      className="text-xs text-destructive"
+                      aria-live="polite"
+                    >
+                      {quote.error}
+                    </p>
+                    <div
+                      className="space-y-1 text-sm tabular-nums"
+                      aria-live="polite"
+                    >
                       <p className="font-semibold">
-                        Agreed stay price: {quote.total === null ? "Enter a valid rate" : hotelCurrency(quote.total)}
+                        Agreed stay price:{" "}
+                        {quote.total === null
+                          ? "Enter a valid rate"
+                          : hotelCurrency(quote.total)}
                       </p>
-                      {quote.total !== null && new Set(quote.nightlyRates).size === 1 ? (
+                      {quote.total !== null &&
+                      new Set(quote.nightlyRates).size === 1 ? (
                         <p className="text-xs text-muted-foreground">
-                          {hotelCurrency(quote.nightlyRates[0])} per night for {quote.nightlyRates.length} {quote.nightlyRates.length === 1 ? "night" : "nights"}
+                          {hotelCurrency(quote.nightlyRates[0])} per night for{" "}
+                          {quote.nightlyRates.length}{" "}
+                          {quote.nightlyRates.length === 1 ? "night" : "nights"}
                         </p>
                       ) : null}
-                      {quote.total !== null && quote.total !== quote.standardTotal ? (
+                      {quote.total !== null &&
+                      quote.total !== quote.standardTotal ? (
                         <p className="text-xs text-muted-foreground">
-                          {quote.total < quote.standardTotal ? "Savings" : "Above standard"}: {hotelCurrency(Math.abs(quote.standardTotal - quote.total))}
+                          {quote.total < quote.standardTotal
+                            ? "Savings"
+                            : rateOptionForRoom
+                              ? "Above selected price"
+                              : "Above standard"}
+                          :{" "}
+                          {hotelCurrency(
+                            Math.abs(quote.standardTotal - quote.total),
+                          )}
                         </p>
                       ) : null}
                       <p className="text-xs text-muted-foreground">
-                        Applies only to the nights booked for this room. The selected booking terms still apply.
+                        Applies only to the nights booked for this room. The
+                        selected booking terms still apply.
                       </p>
                     </div>
                   </>
@@ -317,60 +491,76 @@ export function BookingRoomsEditor({ availability, rooms, onChange, disabled = f
               </div>
             ) : null}
 
-            <div className="mt-4 space-y-2">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">{index === 0 ? "Additional occupants" : "Room occupants"}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {index === 0
-                      ? "The primary guest is assigned to this room automatically."
-                      : "Optional names help staff identify who is staying in this room."}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => update(room.key, { occupantNames: [...room.occupantNames, ""] })}
-                >
-                  <UserPlus aria-hidden="true" className="mr-2 h-4 w-4" />Add occupant
-                </Button>
-              </div>
-              {room.occupantNames.map((name, occupantIndex) => (
-                <div key={`${room.key}-guest-${occupantIndex}`} className="flex gap-2">
-                  <Input
-                    aria-label={`Room ${index + 1} occupant ${occupantIndex + 1} name`}
-                    value={name}
-                    disabled={disabled}
-                    placeholder="Guest name"
-                    onChange={(event) =>
-                      update(room.key, {
-                        occupantNames: room.occupantNames.map((current, currentIndex) =>
-                          currentIndex === occupantIndex ? event.target.value : current,
-                        ),
-                      })
-                    }
-                  />
+            {showOccupants ? (
+              <div className="mt-4 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">
+                      {index === 0 ? "Additional occupants" : "Room occupants"}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {index === 0
+                        ? "The primary guest is assigned to this room automatically."
+                        : "Optional names help staff identify who is staying in this room."}
+                    </p>
+                  </div>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon"
+                    size="sm"
                     disabled={disabled}
-                    aria-label="Remove occupant"
                     onClick={() =>
                       update(room.key, {
-                        occupantNames: room.occupantNames.filter(
-                          (_current, currentIndex) => currentIndex !== occupantIndex,
-                        ),
+                        occupantNames: [...room.occupantNames, ""],
                       })
                     }
                   >
-                    <X aria-hidden="true" className="h-4 w-4" />
+                    <UserPlus aria-hidden="true" className="mr-2 h-4 w-4" />
+                    Add occupant
                   </Button>
                 </div>
-              ))}
-            </div>
+                {room.occupantNames.map((name, occupantIndex) => (
+                  <div
+                    key={`${room.key}-guest-${occupantIndex}`}
+                    className="flex gap-2"
+                  >
+                    <Input
+                      aria-label={`Room ${index + 1} occupant ${occupantIndex + 1} name`}
+                      value={name}
+                      disabled={disabled}
+                      placeholder="Guest name"
+                      onChange={(event) =>
+                        update(room.key, {
+                          occupantNames: room.occupantNames.map(
+                            (current, currentIndex) =>
+                              currentIndex === occupantIndex
+                                ? event.target.value
+                                : current,
+                          ),
+                        })
+                      }
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      disabled={disabled}
+                      aria-label="Remove occupant"
+                      onClick={() =>
+                        update(room.key, {
+                          occupantNames: room.occupantNames.filter(
+                            (_current, currentIndex) =>
+                              currentIndex !== occupantIndex,
+                          ),
+                        })
+                      }
+                    >
+                      <X aria-hidden="true" className="h-4 w-4" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </section>
         );
       })}

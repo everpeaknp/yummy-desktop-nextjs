@@ -117,7 +117,7 @@ export function HotelRoomDoor({
       ? "h-[88px] w-full max-w-[76px] p-1.5 sm:h-[120px] sm:max-w-[92px] sm:p-2"
       : "h-[112px] w-full max-w-[104px] p-2 sm:h-[150px] sm:max-w-[116px] sm:p-3",
     tone.tile,
-    onSelect && !unavailable
+    onSelect
       ? "cursor-pointer motion-safe:hover:-translate-y-1 hover:shadow-lg"
       : "cursor-default",
     selected && "ring-2 ring-orange-500 ring-offset-2 ring-offset-background",
@@ -208,7 +208,6 @@ export function HotelRoomDoor({
   return (
     <button
       type="button"
-      disabled={unavailable}
       onClick={onSelect}
       aria-label={roomLabel}
       aria-pressed={selected}

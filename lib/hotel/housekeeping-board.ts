@@ -1,28 +1,26 @@
-import type { HotelHousekeepingTask } from "./types";
+import type { HotelHousekeepingTask, HotelRoom } from "./types";
+
+export const housekeepingStatusLabels: Record<HotelRoom["housekeeping_status"], string> = {
+  dirty: "Needs cleaning",
+  cleaning: "Being cleaned",
+  clean: "Clean",
+  inspected: "Inspected",
+};
+
+export const nextHousekeepingAction: Partial<Record<HotelRoom["housekeeping_status"], {
+  status: HotelRoom["housekeeping_status"];
+  label: string;
+}>> = {
+  dirty: { status: "cleaning", label: "Start cleaning" },
+  cleaning: { status: "clean", label: "Finish cleaning" },
+  clean: { status: "inspected", label: "Mark room ready" },
+};
 
 export interface HousekeepingBoardCounts {
   pending: number;
   cleaning: number;
   awaitingInspection: number;
   ready: number;
-}
-
-export function currentHousekeepingTasks(
-  tasks: HotelHousekeepingTask[],
-): HotelHousekeepingTask[] {
-  const currentByRoom = new Map<number, HotelHousekeepingTask>();
-
-  for (const task of tasks) {
-    if (task.status === "canceled") continue;
-    const current = currentByRoom.get(task.room_id);
-    if (!current || task.id > current.id) currentByRoom.set(task.room_id, task);
-  }
-
-  return Array.from(currentByRoom.values()).sort(
-    (left, right) =>
-      right.priority - left.priority ||
-      left.room.number.localeCompare(right.room.number, undefined, { numeric: true }),
-  );
 }
 
 export function housekeepingHistory(
@@ -34,13 +32,13 @@ export function housekeepingHistory(
 }
 
 export function housekeepingBoardCounts(
-  tasks: HotelHousekeepingTask[],
+  rooms: HotelRoom[],
 ): HousekeepingBoardCounts {
-  const current = currentHousekeepingTasks(tasks);
+  const current = rooms.filter((room) => room.is_active);
   return {
-    pending: current.filter((task) => ["pending", "assigned"].includes(task.status)).length,
-    cleaning: current.filter((task) => task.status === "in_progress").length,
-    awaitingInspection: current.filter((task) => task.status === "completed").length,
-    ready: current.filter((task) => task.status === "inspected").length,
+    pending: current.filter((room) => room.housekeeping_status === "dirty").length,
+    cleaning: current.filter((room) => room.housekeeping_status === "cleaning").length,
+    awaitingInspection: current.filter((room) => room.housekeeping_status === "clean").length,
+    ready: current.filter((room) => room.housekeeping_status === "inspected").length,
   };
 }

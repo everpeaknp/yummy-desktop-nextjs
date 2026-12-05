@@ -32,7 +32,24 @@ vi.mock("./folio-payment-dialog", () => ({
   FolioPaymentDialog: ({ open }: { open: boolean }) =>
     open ? <p>Payment form opened</p> : null,
 }));
-vi.mock("./folio-refund-dialog", () => ({ FolioRefundDialog: () => null }));
+vi.mock("./folio-refund-dialog", () => ({
+  FolioRefundDialog: ({
+    open,
+    onRecorded,
+  }: {
+    open: boolean;
+    onRecorded: () => void;
+  }) =>
+    open ? (
+      <button onClick={() => onRecorded()}>Record test refund</button>
+    ) : null,
+}));
+vi.mock("./booking-edit-dialog", () => ({
+  BookingEditDialog: () => <p>Booking editor opened</p>,
+}));
+vi.mock("./shorten-stay-dialog", () => ({
+  ShortenStayDialog: () => <p>Extension correction opened</p>,
+}));
 vi.mock("./early-departure-dialog", () => ({
   EarlyDepartureDialog: ({ open }: { open: boolean }) =>
     open ? <p>Early checkout review opened</p> : null,
@@ -145,33 +162,104 @@ describe("booking details", () => {
     vi.clearAllMocks();
   });
 
+  it("opens the existing booking editor", async () => {
+    show();
+    await screen.findByText("Kriti Rana");
+    fireEvent.click(screen.getByRole("button", { name: "Edit booking" }));
+    expect(screen.getByText("Booking editor opened")).toBeVisible();
+  });
+
+  it("refunds guest credit during a stay without automatically checking the guest out", async () => {
+    mocks.getBooking.mockResolvedValue({
+      ...booking,
+      rooms: booking.rooms.map((room) => ({ ...room, room_charge_total: 0 })),
+    });
+    mocks.getFolioPaymentQuote.mockResolvedValue({
+      folio: {
+        ...folio,
+        balance: -100,
+        entries: [
+          {
+            id: 1,
+            entry_type: "payment",
+            amount: -100,
+            voided_at: null,
+            service_date: "2026-12-05",
+          },
+        ],
+      },
+      maximum_payment: 0,
+      unposted_room_charges: 0,
+    });
+    show();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Refund credit" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Record test refund" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+    expect(mocks.checkout).not.toHaveBeenCalled();
+  });
+
   it("ignores a late response after switching to another booking", async () => {
     let resolveFirst!: (value: HotelBooking) => void;
-    mocks.getBooking.mockImplementation((id: number) => id === 2
-      ? new Promise<HotelBooking>((resolve) => { resolveFirst = resolve; })
-      : Promise.resolve({ ...booking, id: 3, primary_guest_name: "Other guest", status: "confirmed" }));
+    mocks.getBooking.mockImplementation((id: number) =>
+      id === 2
+        ? new Promise<HotelBooking>((resolve) => {
+            resolveFirst = resolve;
+          })
+        : Promise.resolve({
+            ...booking,
+            id: 3,
+            primary_guest_name: "Other guest",
+            status: "confirmed",
+          }),
+    );
     const view = show();
-    view.rerender(<BookingDetailDialog bookingId={3} open onOpenChange={vi.fn()} permissions={permissions} onChanged={onChanged} />);
+    view.rerender(
+      <BookingDetailDialog
+        bookingId={3}
+        open
+        onOpenChange={vi.fn()}
+        permissions={permissions}
+        onChanged={onChanged}
+      />,
+    );
     expect(await screen.findByText("Other guest")).toBeVisible();
     resolveFirst(booking);
-    await waitFor(() => expect(screen.queryByText("Kriti Rana")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByText("Kriti Rana")).not.toBeInTheDocument(),
+    );
   });
 
   it("reveals the extension form on demand and preserves the versioned stay action", async () => {
     mocks.extendStay.mockResolvedValue(stay);
-    show(); await manage();
-    await userEvent.click(screen.getByText("Extend stay", { selector: "summary" }));
-    fireEvent.change(screen.getByLabelText("New departure date"), { target: { value: "2099-12-10" } });
+    show();
+    await manage();
+    await userEvent.click(
+      screen.getByText("Extend stay", { selector: "summary" }),
+    );
+    fireEvent.change(screen.getByLabelText("New departure date"), {
+      target: { value: "2099-12-10" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Extend stay" }));
-    await waitFor(() => expect(mocks.extendStay).toHaveBeenCalledWith(4, 3, "2099-12-10"));
+    await waitFor(() =>
+      expect(mocks.extendStay).toHaveBeenCalledWith(4, 3, "2099-12-10"),
+    );
   });
 
   it("does not treat failed room-service loading as an unused stay", async () => {
-    mocks.listStayRoomOrders.mockRejectedValueOnce(new Error("Network failure"));
-    show(); await manage();
-    expect(screen.getByRole("button", { name: "Undo check-in" })).toBeDisabled();
+    mocks.listStayRoomOrders.mockRejectedValueOnce(
+      new Error("Network failure"),
+    );
+    show();
+    await manage();
+    expect(
+      screen.getByRole("button", { name: "Undo check-in" }),
+    ).toBeDisabled();
     await userEvent.click(screen.getByRole("tab", { name: "Room service" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Room service could not be loaded");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Room service could not be loaded",
+    );
   });
 
   it("keeps primary actions visible while separating bill and room service from the overview", async () => {
@@ -304,6 +392,14 @@ describe("booking details", () => {
     expect(
       screen.queryByRole("button", { name: "Add payment" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("opens extension correction from Manage stay", async () => {
+    mocks.getBooking.mockResolvedValue({ ...booking, original_departure_date: "2099-12-07" });
+    show();
+    await manage();
+    fireEvent.click(screen.getByRole("button", { name: "Shorten stay" }));
+    expect(screen.getByText("Extension correction opened")).toBeVisible();
   });
 
   it("shows a retry state after a load failure instead of leaving stale actions", async () => {

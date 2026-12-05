@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, Loader2, Play, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,11 +9,12 @@ import { Input } from "@/components/ui/input";
 import { getApiErrorMessage } from "@/lib/api-error-message";
 import { hotelDate, hotelPmsApi } from "@/lib/hotel/api";
 import {
-  currentHousekeepingTasks,
   housekeepingBoardCounts,
   housekeepingHistory,
+  housekeepingStatusLabels,
+  nextHousekeepingAction,
 } from "@/lib/hotel/housekeeping-board";
-import type { HotelHousekeepingTask } from "@/lib/hotel/types";
+import type { HotelHousekeepingTask, HotelRoom } from "@/lib/hotel/types";
 import { HotelEmptyState, HotelStatusBadge, humanizeHotelStatus } from "./hotel-ui";
 
 interface Props {
@@ -23,58 +24,56 @@ interface Props {
   onChanged: () => void;
 }
 
-const nextActions: Record<string, { status: string; label: string; icon: typeof Play } | undefined> = {
-  pending: { status: "in_progress", label: "Start cleaning", icon: Play },
-  assigned: { status: "in_progress", label: "Start cleaning", icon: Play },
-  in_progress: { status: "completed", label: "Finish cleaning", icon: CheckCircle2 },
-  completed: { status: "inspected", label: "Mark room ready", icon: ShieldCheck },
-};
-
-const taskStatusLabels: Record<string, string> = {
-  pending: "Needs cleaning",
-  assigned: "Assigned",
-  in_progress: "Cleaning",
-  completed: "Ready to inspect",
-  inspected: "Ready",
-  canceled: "Canceled",
-};
-
 export function HousekeepingPanel({ restaurantId, canManage, refreshKey, onChanged }: Props) {
-  const [businessDate, setBusinessDate] = useState(hotelDate(new Date()));
+  const [businessDate, setBusinessDate] = useState(() => hotelDate(new Date()));
+  const [rooms, setRooms] = useState<HotelRoom[]>([]);
   const [tasks, setTasks] = useState<HotelHousekeepingTask[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   const [workingId, setWorkingId] = useState<number | null>(null);
   const [view, setView] = useState<"current" | "history">("current");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      setTasks(await hotelPmsApi.listHousekeeping(restaurantId, businessDate));
-    } catch (error) {
-      toast.error(getApiErrorMessage(error, "We couldn't load housekeeping"));
-    } finally {
-      setLoading(false);
-    }
-  }, [restaurantId, businessDate]);
-
   useEffect(() => {
-    void load();
-  }, [load, refreshKey]);
+    let active = true;
+    setLoading(true);
+    setLoadError(null);
+    setActionError(null);
+    Promise.all([
+      hotelPmsApi.listRooms(restaurantId),
+      view === "history" ? hotelPmsApi.listHousekeeping(restaurantId, businessDate) : Promise.resolve([]),
+    ]).then(([nextRooms, nextTasks]) => {
+      if (!active) return;
+      setRooms(nextRooms);
+      setTasks(nextTasks);
+    }).catch((error) => {
+      if (active) setLoadError(getApiErrorMessage(error, "We couldn't load housekeeping. Try again."));
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [restaurantId, businessDate, view, refreshKey, retryKey]);
 
-  const currentTasks = useMemo(() => currentHousekeepingTasks(tasks), [tasks]);
+  const currentRooms = useMemo(() => {
+    const order = { dirty: 0, cleaning: 1, clean: 2, inspected: 3 };
+    return rooms.filter((room) => room.is_active).sort((left, right) =>
+      order[left.housekeeping_status] - order[right.housekeeping_status]
+      || left.number.localeCompare(right.number, undefined, { numeric: true }));
+  }, [rooms]);
   const historyTasks = useMemo(() => housekeepingHistory(tasks), [tasks]);
-  const visibleTasks = view === "current" ? currentTasks : historyTasks;
-  const counts = useMemo(() => housekeepingBoardCounts(tasks), [tasks]);
+  const counts = useMemo(() => housekeepingBoardCounts(rooms), [rooms]);
 
-  const advance = async (task: HotelHousekeepingTask, status: string) => {
-    setWorkingId(task.id);
+  const advance = async (room: HotelRoom, status: HotelRoom["housekeeping_status"]) => {
+    setWorkingId(room.id);
+    setActionError(null);
     try {
-      await hotelPmsApi.updateHousekeepingTask(task.id, status);
-      toast.success(`Room ${task.room.number}: ${taskStatusLabels[status] ?? humanizeHotelStatus(status)}`);
-      await load();
+      const updated = await hotelPmsApi.updateRoomStatus(room.id, room.version, { housekeeping_status: status });
+      setRooms((current) => current.map((candidate) => candidate.id === room.id ? updated : candidate));
+      toast.success(`Room ${room.number}: ${housekeepingStatusLabels[status]}`);
       onChanged();
     } catch (error) {
-      toast.error(getApiErrorMessage(error, "We couldn't update this room"));
+      setActionError(getApiErrorMessage(error, "We couldn't update this room. Refresh housekeeping and try again."));
     } finally {
       setWorkingId(null);
     }
@@ -84,71 +83,68 @@ export function HousekeepingPanel({ restaurantId, canManage, refreshKey, onChang
     <div className="space-y-5">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <p className="text-sm text-muted-foreground">See which rooms need cleaning and move them through each step.</p>
-        <Input aria-label="Housekeeping date" className="h-11 w-full rounded-xl sm:w-44" type="date" value={businessDate} onChange={(event) => setBusinessDate(event.target.value)} />
+        {view === "history" ? <Input aria-label="Housekeeping history date" className="h-11 w-full rounded-xl sm:w-44" type="date" value={businessDate} onChange={(event) => setBusinessDate(event.target.value)} /> : null}
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-4">
-        {Object.entries(counts).map(([label, value]) => (
-          <Card key={label} className="shadow-none">
-            <CardContent className="p-3.5 sm:p-4">
-              <p className="text-xs font-medium text-muted-foreground">{label.replace(/([A-Z])/g, " $1")}</p>
-              <p className="mt-1 text-2xl font-bold tabular-nums">{value}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
+      {!loading && !loadError ? (
+        <div className="grid grid-cols-2 gap-2.5 xl:grid-cols-4" aria-label="Current housekeeping counts">
+          {Object.entries(counts).map(([label, value]) => (
+            <Card key={label} className="shadow-none">
+              <CardContent className="p-3.5 sm:p-4">
+                <p className="text-xs font-medium text-muted-foreground">{label.replace(/([A-Z])/g, " $1")}</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums">{value}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      ) : null}
 
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
-          <h3 className="font-semibold">{view === "current" ? "Rooms to clean" : "Cleaning history"}</h3>
+          <h3 className="font-semibold">{view === "current" ? "Current room status" : "Cleaning history"}</h3>
           <p className="text-sm text-muted-foreground">
-            {view === "current" ? "The latest cleaning status for every room." : "Previously completed or cancelled cleaning work."}
+            {view === "current" ? "Live room status, including unfinished cleaning from earlier days." : "Completed and canceled cleaning work for the selected date."}
           </p>
         </div>
-        <div className="flex self-start rounded-xl border bg-muted/40 p-1 sm:self-auto">
-          <Button size="sm" className="rounded-lg" variant={view === "current" ? "secondary" : "ghost"} onClick={() => setView("current")}>Current</Button>
-          <Button size="sm" className="rounded-lg" variant={view === "history" ? "secondary" : "ghost"} onClick={() => setView("history")}>History</Button>
+        <div className="flex self-start rounded-xl border bg-muted/40 p-1 sm:self-auto" role="group" aria-label="Housekeeping view">
+          <Button size="sm" className="rounded-lg" aria-pressed={view === "current"} variant={view === "current" ? "secondary" : "ghost"} onClick={() => setView("current")}>Current</Button>
+          <Button size="sm" className="rounded-lg" aria-pressed={view === "history"} variant={view === "history" ? "secondary" : "ghost"} onClick={() => setView("history")}>History</Button>
         </div>
       </div>
 
-      {loading && !tasks.length ? (
-        <div className="flex min-h-64 items-center justify-center"><Loader2 className="h-7 w-7 animate-spin" /></div>
-      ) : visibleTasks.length ? (
-        <div className="grid gap-2.5 md:grid-cols-2 xl:grid-cols-3">
-          {visibleTasks.map((task) => {
-            const action = nextActions[task.status];
-            const ActionIcon = action?.icon;
-            return (
-              <Card key={task.id} className="shadow-none">
-                <CardHeader className="p-4 pb-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <CardTitle>Room {task.room.number}</CardTitle>
-                      <p className="mt-1 text-xs text-muted-foreground">{humanizeHotelStatus(task.task_type)}{task.priority > 0 ? ` · Priority ${task.priority}` : ""}</p>
-                    </div>
-                    <HotelStatusBadge value={task.status} label={taskStatusLabels[task.status] ?? humanizeHotelStatus(task.status)} />
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-3 p-4 pt-2">
-                  {view === "current" ? <HotelStatusBadge value={task.room.service_status} /> : null}
-                  {task.notes ? <p className="text-sm text-muted-foreground">{task.notes}</p> : null}
-                  {view === "current" && canManage && action && ActionIcon ? (
-                    <Button className="w-full" variant={action.status === "inspected" ? "default" : "outline"} disabled={workingId === task.id} onClick={() => void advance(task, action.status)}>
-                      {workingId === task.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ActionIcon className="mr-2 h-4 w-4" />}
-                      {action.label}
-                    </Button>
-                  ) : null}
-                </CardContent>
-              </Card>
-            );
+      {actionError ? <div role="alert" className="space-y-2 text-sm text-destructive"><p>{actionError}</p><Button variant="outline" onClick={() => setRetryKey((key) => key + 1)}>Refresh housekeeping</Button></div> : null}
+      {loading ? (
+        <div className="flex min-h-64 items-center justify-center" role="status" aria-label="Loading housekeeping"><Loader2 aria-hidden="true" className="h-7 w-7 animate-spin motion-reduce:animate-none" /></div>
+      ) : loadError ? (
+        <div role="alert" className="space-y-3 rounded-xl border p-5 text-sm"><p>{loadError}</p><Button variant="outline" onClick={() => setRetryKey((key) => key + 1)}>Try again</Button></div>
+      ) : view === "current" ? (
+        currentRooms.length ? <div className="grid gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+          {currentRooms.map((room) => {
+            const action = nextHousekeepingAction[room.housekeeping_status];
+            return <Card key={room.id} className="shadow-none">
+              <CardHeader className="p-4 pb-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0"><CardTitle>Room {room.number}</CardTitle><p className="mt-1 break-words text-xs text-muted-foreground">{room.room_type.name} / {room.floor?.name ?? "No floor"}</p></div>
+                  <HotelStatusBadge value={room.housekeeping_status} label={housekeepingStatusLabels[room.housekeeping_status]} />
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 p-4 pt-2">
+                <HotelStatusBadge value={room.service_status} />
+                {canManage && action ? <Button className="w-full" variant={action.status === "inspected" ? "default" : "outline"} disabled={workingId !== null} onClick={() => void advance(room, action.status)}>
+                  {workingId === room.id ? <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" /> : null}{action.label}
+                </Button> : null}
+              </CardContent>
+            </Card>;
           })}
+        </div> : <HotelEmptyState title="No rooms configured" description="Add rooms to the property to track housekeeping." />
+      ) : historyTasks.length ? (
+        <div className="grid gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+          {historyTasks.map((task) => <Card key={task.id} className="shadow-none">
+            <CardHeader className="p-4 pb-2"><div className="flex items-start justify-between gap-2"><div className="min-w-0"><CardTitle>Room {task.room.number}</CardTitle><p className="mt-1 break-words text-xs text-muted-foreground">{humanizeHotelStatus(task.task_type)}{task.priority > 0 ? ` · Priority ${task.priority}` : ""}</p></div><HotelStatusBadge value={task.status} /></div></CardHeader>
+            {task.notes ? <CardContent className="p-4 pt-2"><p className="break-words text-sm text-muted-foreground">{task.notes}</p></CardContent> : null}
+          </Card>)}
         </div>
-      ) : (
-        <HotelEmptyState
-          title={view === "current" ? "No rooms need attention" : "No cleaning history"}
-          description={view === "current" ? "Every room is ready. New cleaning work will appear here." : "Completed and cancelled cleaning work will appear here."}
-        />
-      )}
+      ) : <HotelEmptyState title="No cleaning history" description="No completed or canceled cleaning work was found for this date." />}
     </div>
   );
 }

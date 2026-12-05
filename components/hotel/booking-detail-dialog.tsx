@@ -62,6 +62,8 @@ import { FolioPaymentDialog } from "./folio-payment-dialog";
 import { FolioRefundDialog } from "./folio-refund-dialog";
 import { EarlyDepartureDialog } from "./early-departure-dialog";
 import { GuestBillCard } from "./guest-bill-card";
+import { BookingEditDialog } from "./booking-edit-dialog";
+import { ShortenStayDialog } from "./shorten-stay-dialog";
 
 interface Permissions {
   bookings: boolean;
@@ -105,6 +107,9 @@ export function BookingDetailDialog({
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
   const [refundAmount, setRefundAmount] = useState(0);
+  const [refundAfterCheckout, setRefundAfterCheckout] = useState(true);
+  const [editOpen, setEditOpen] = useState(false);
+  const [shortenOpen, setShortenOpen] = useState(false);
   const [earlyDepartureOpen, setEarlyDepartureOpen] = useState(false);
   const [checkoutAfterPayment, setCheckoutAfterPayment] = useState(false);
   const [paymentQuote, setPaymentQuote] =
@@ -227,6 +232,8 @@ export function BookingDetailDialog({
     setPaymentOpen(false);
     setRefundOpen(false);
     setEarlyDepartureOpen(false);
+    setEditOpen(false);
+    setShortenOpen(false);
   }, [bookingId, open]);
 
   const run = async (action: () => Promise<void>, success: string) => {
@@ -392,9 +399,15 @@ export function BookingDetailDialog({
         return;
       }
       if (hotelMoney(preparedFolio.balance) < 0) {
-        toast.error(
-          "The guest has overpaid. Record a refund or adjustment before checkout.",
-        );
+        if (!permissions.folioEdit) {
+          toast.error(
+            "A user with hotel bill permission must record the refund before checkout.",
+          );
+          return;
+        }
+        setRefundAfterCheckout(true);
+        setRefundAmount(-hotelMoney(preparedFolio.balance));
+        setRefundOpen(true);
         return;
       }
       if (
@@ -431,6 +444,7 @@ export function BookingDetailDialog({
           "A user with permission to edit the hotel bill must record this refund.",
         );
       setRefundAmount(hotelMoney(quote.refund_due));
+      setRefundAfterCheckout(true);
       setRefundOpen(true);
       return;
     }
@@ -539,6 +553,20 @@ export function BookingDetailDialog({
                   {booking.confirmation_code} ·{" "}
                   {booking.primary_guest_phone || "No phone"} · {booking.source}
                 </p>
+                {permissions.bookings &&
+                ["held", "pending", "confirmed", "checked_in"].includes(
+                  booking.status,
+                ) ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="mt-3"
+                    disabled={working}
+                    onClick={() => setEditOpen(true)}
+                  >
+                    Edit booking
+                  </Button>
+                ) : null}
               </div>
               <div className="shrink-0">
                 <p className="text-xs text-muted-foreground">
@@ -924,7 +952,9 @@ export function BookingDetailDialog({
                   <>
                     {permissions.bookings ? (
                       <details className="space-y-3">
-                        <summary className="min-h-11 cursor-pointer py-3 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Extend stay</summary>
+                        <summary className="min-h-11 cursor-pointer py-3 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                          Extend stay
+                        </summary>
                         <div className="flex flex-wrap items-end gap-3">
                           <div className="min-w-0 flex-1 space-y-2">
                             <Label htmlFor="stay-extension-date">
@@ -967,9 +997,27 @@ export function BookingDetailDialog({
                         </div>
                       </details>
                     ) : null}
+                    {permissions.bookings && booking.departure_date > booking.original_departure_date ? (
+                      <section className="space-y-2 border-t pt-4">
+                        <h4 className="font-semibold">Accidentally extended?</h4>
+                        <p className="text-sm text-muted-foreground">
+                          Remove unused extra nights and keep the guest checked in.
+                        </p>
+                        <Button
+                          variant="outline"
+                          className="min-h-11"
+                          disabled={working || Boolean(stay.early_departure_applied_at)}
+                          onClick={() => setShortenOpen(true)}
+                        >
+                          Shorten stay
+                        </Button>
+                      </section>
+                    ) : null}
                     {permissions.checkin && activeAssignments.length ? (
                       <details className="space-y-3 border-t pt-3">
-                        <summary className="min-h-11 cursor-pointer py-3 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Move room</summary>
+                        <summary className="min-h-11 cursor-pointer py-3 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                          Move room
+                        </summary>
                         <div className="grid gap-3 sm:grid-cols-2">
                           <div className="space-y-2">
                             <Label htmlFor="move-current-room">
@@ -1177,16 +1225,20 @@ export function BookingDetailDialog({
             folio={folio}
             amount={refundAmount}
             onRecorded={async () => {
-              try {
-                await hotelPmsApi.checkout(stay.id, stay.version);
-                toast.success("Refund recorded and guest checked out");
-              } catch (error) {
-                toast.error(
-                  getApiErrorMessage(
-                    error,
-                    "Refund was recorded, but checkout still has blockers",
-                  ),
-                );
+              if (refundAfterCheckout) {
+                try {
+                  await hotelPmsApi.checkout(stay.id, stay.version);
+                  toast.success("Refund recorded and guest checked out");
+                } catch (error) {
+                  toast.error(
+                    getApiErrorMessage(
+                      error,
+                      "Refund was recorded, but checkout still has blockers",
+                    ),
+                  );
+                }
+              } else {
+                toast.success("Guest credit refunded");
               }
               await load();
               onChanged();
@@ -1204,6 +1256,21 @@ export function BookingDetailDialog({
           </Button>
           {!loading && !loadError && activeStay ? (
             <div className="flex flex-wrap gap-2">
+              {permissions.folioEdit &&
+              billSummary &&
+              billSummary.guestCredit > 0 ? (
+                <Button
+                  variant="outline"
+                  disabled={working}
+                  onClick={() => {
+                    setRefundAfterCheckout(false);
+                    setRefundAmount(billSummary.guestCredit);
+                    setRefundOpen(true);
+                  }}
+                >
+                  Refund credit
+                </Button>
+              ) : null}
               {permissions.folioEdit && folio && canTakePayment ? (
                 <Button
                   variant="outline"
@@ -1230,6 +1297,27 @@ export function BookingDetailDialog({
             </div>
           ) : null}
         </DialogFooter>
+        {shortenOpen && booking && stay && !loading && !loadError ? (
+          <ShortenStayDialog
+            open={shortenOpen}
+            onOpenChange={setShortenOpen}
+            booking={booking}
+            stay={stay}
+            onSaved={async () => { await load(); onChanged(); }}
+          />
+        ) : null}
+        {editOpen && booking && !loading && !loadError ? (
+          <BookingEditDialog
+            open={editOpen}
+            onOpenChange={setEditOpen}
+            booking={booking}
+            stay={stay}
+            onSaved={async () => {
+              await load();
+              onChanged();
+            }}
+          />
+        ) : null}
         <Dialog
           open={undoOpen}
           onOpenChange={(next) => {

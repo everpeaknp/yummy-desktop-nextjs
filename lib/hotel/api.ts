@@ -133,6 +133,18 @@ export const hotelPmsApi = {
     );
   },
 
+  async updateBooking(bookingId: number, input: import("./types").HotelBookingUpdateInput): Promise<HotelBooking> {
+    return unwrapHotelResponse(await apiClient.patch(HotelPmsApis.booking(bookingId), input));
+  },
+
+  async reviseBooking(bookingId: number, input: import("./types").HotelBookingRevisionInput): Promise<HotelBooking> {
+    return unwrapHotelResponse(await apiClient.post(HotelPmsApis.reviseBooking(bookingId), input));
+  },
+
+  async reviseStayRate(stayId: number, input: import("./types").HotelStayRateRevisionInput): Promise<HotelStay> {
+    return unwrapHotelResponse(await apiClient.post(HotelPmsApis.reviseStayRate(stayId), input));
+  },
+
   async assignRooms(
     bookingId: number,
     version: number,
@@ -270,6 +282,10 @@ export const hotelPmsApi = {
         new_departure_date: newDepartureDate,
       }),
     );
+  },
+
+  async shortenStay(stayId: number, input: import("./types").HotelStayShortenInput): Promise<HotelStay> {
+    return unwrapHotelResponse(await apiClient.post(HotelPmsApis.shortenStay(stayId), input));
   },
 
   async postFolioEntry(

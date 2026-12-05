@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  currentHousekeepingTasks,
   housekeepingBoardCounts,
   housekeepingHistory,
 } from "./housekeeping-board";
-import type { HotelHousekeepingTask } from "./types";
+import type { HotelHousekeepingTask, HotelRoom } from "./types";
 
 function task(
   id: number,
@@ -27,20 +26,15 @@ function task(
 }
 
 describe("housekeeping board", () => {
-  it("shows only the latest cleaning cycle for each room on the current board", () => {
-    const tasks = [
-      task(2, 8, "8", "inspected"),
-      task(3, 1, "1", "pending"),
-      task(4, 9, "dsa", "inspected"),
-      task(5, 2, "2", "pending"),
-      task(6, 8, "8", "pending"),
-    ];
-
-    expect(currentHousekeepingTasks(tasks).map((item) => item.id)).toEqual([3, 5, 6, 4]);
-    expect(housekeepingBoardCounts(tasks)).toEqual({
-      pending: 3,
-      cleaning: 0,
-      awaitingInspection: 0,
+  it("counts actual room state even when no cleaning task exists for today", () => {
+    const rooms = ["dirty", "dirty", "cleaning", "clean", "inspected"].map((status, id) => ({
+      id, housekeeping_status: status, is_active: true,
+    })) as HotelRoom[];
+    rooms.push({ ...rooms[0], id: 99, is_active: false });
+    expect(housekeepingBoardCounts(rooms)).toEqual({
+      pending: 2,
+      cleaning: 1,
+      awaitingInspection: 1,
       ready: 1,
     });
   });

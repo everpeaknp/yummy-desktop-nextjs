@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   BedDouble,
@@ -72,10 +72,12 @@ import {
 } from "./hotel-room-board";
 import { HotelPropertyMap } from "./hotel-property-map";
 import { BookingFormDialog } from "./booking-form-dialog";
+import { housekeepingStatusLabels, nextHousekeepingAction } from "@/lib/hotel/housekeeping-board";
 
 interface Props {
   restaurantId: number;
   canManage: boolean;
+  canManageHousekeeping?: boolean;
   refreshKey: number;
   onChanged: () => void;
   initialMode?: "book" | "manage";
@@ -87,6 +89,7 @@ const floorKey = (floorId: number | null) =>
 export function InventoryPanel({
   restaurantId,
   canManage,
+  canManageHousekeeping = false,
   refreshKey,
   onChanged,
   initialMode = "book",
@@ -112,6 +115,9 @@ export function InventoryPanel({
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
   const [bookingRoom, setBookingRoom] = useState<HotelRoom | null>(null);
   const [bookingOpen, setBookingOpen] = useState(false);
+  const [roomStatusOpen, setRoomStatusOpen] = useState(false);
+  const roomStatusTrigger = useRef<HTMLElement | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [layoutEditing, setLayoutEditing] = useState(false);
   const [layoutSnapshot, setLayoutSnapshot] = useState<HotelRoom[]>([]);
   const [selectedRoomId, setSelectedRoomId] = useState<number | null>(null);
@@ -753,17 +759,10 @@ export function InventoryPanel({
       openRoomDialog(room);
       return;
     }
-    if (availabilityLoading) {
-      toast.message("Checking room availability...");
-      return;
-    }
-    if (!availableRoomIds.has(room.id)) {
-      toast.error(
-        "This room is not available for the selected stay. Change the dates or choose another room.",
-      );
-      return;
-    }
-    startBooking(room);
+    setSelectedRoomId(room.id);
+    setStatusError(null);
+    roomStatusTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setRoomStatusOpen(true);
   };
 
   const updateStatus = async (
@@ -771,11 +770,15 @@ export function InventoryPanel({
     values: { housekeeping_status?: string; service_status?: string },
   ) => {
     setWorkingId(room.id);
+    setStatusError(null);
     try {
-      await hotelPmsApi.updateRoomStatus(room.id, room.version, values);
+      const updatedRoom = await hotelPmsApi.updateRoomStatus(room.id, room.version, values);
+      setRooms((current) => current.map((candidate) => candidate.id === room.id ? updatedRoom : candidate));
       await afterMutation("Room status updated");
     } catch (error) {
-      toast.error(getApiErrorMessage(error, "Failed to update room"));
+      const message = getApiErrorMessage(error, "We couldn't update this room. Refresh the rooms and try again.");
+      setStatusError(message);
+      toast.error(message);
     } finally {
       setWorkingId(null);
     }
@@ -1059,6 +1062,75 @@ export function InventoryPanel({
     </Dialog>
   ) : null;
 
+  const selectedHousekeepingAction = selectedRoom ? nextHousekeepingAction[selectedRoom.housekeeping_status] : undefined;
+  const canUpdateHousekeeping = canManage || canManageHousekeeping;
+  const roomStatusDialogNode = (
+    <Dialog open={roomStatusOpen} onOpenChange={setRoomStatusOpen}>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto overscroll-contain motion-reduce:animate-none sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (!bookingOpen && roomStatusTrigger.current?.isConnected) {
+            event.preventDefault();
+            roomStatusTrigger.current.focus();
+          }
+        }}>
+        <DialogHeader>
+          <DialogTitle className="break-words pr-5">Room {selectedRoom?.number}</DialogTitle>
+          <DialogDescription className="break-words">{selectedRoom?.room_type.name} / {selectedRoom?.floor?.name ?? "No floor"}</DialogDescription>
+        </DialogHeader>
+        {selectedRoom ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap gap-2">
+              <HotelStatusBadge value={selectedRoom.occupancy_status} />
+              <HotelStatusBadge value={selectedRoom.housekeeping_status} label={housekeepingStatusLabels[selectedRoom.housekeeping_status]} />
+              <HotelStatusBadge value={selectedRoom.service_status} />
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {availabilityLoading ? "Checking availability…" : availableRoomIds.has(selectedRoom.id)
+                ? "Available for the selected stay."
+                : "Unavailable for the selected stay. Updating cleaning status does not change existing bookings."}
+            </p>
+            {canUpdateHousekeeping ? (
+              <div className="space-y-2">
+                <Label htmlFor="room-housekeeping-status">Housekeeping status</Label>
+                <Select value={selectedRoom.housekeeping_status} disabled={workingId !== null}
+                  onValueChange={(status) => void updateStatus(selectedRoom, { housekeeping_status: status })}>
+                  <SelectTrigger id="room-housekeeping-status"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {Object.entries(housekeepingStatusLabels).map(([status, label]) => (
+                      <SelectItem key={status} value={status}>{label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : <p className="text-sm text-muted-foreground">You do not have permission to change housekeeping status.</p>}
+            {statusError ? (
+              <div role="alert" className="space-y-2 text-sm text-destructive">
+                <p>{statusError}</p>
+                <Button variant="outline" onClick={() => { setStatusError(null); void load(); }}>Refresh room</Button>
+              </div>
+            ) : null}
+            <div className="flex flex-col gap-2">
+              {canUpdateHousekeeping && selectedHousekeepingAction ? (
+                <Button disabled={workingId !== null}
+                  onClick={() => void updateStatus(selectedRoom, { housekeeping_status: selectedHousekeepingAction.status })}>
+                  {workingId !== null ? <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" /> : null}
+                  {selectedHousekeepingAction.label}
+                </Button>
+              ) : null}
+              <Button variant={canUpdateHousekeeping && selectedHousekeepingAction ? "outline" : "default"}
+                disabled={availabilityLoading || workingId !== null || !availableRoomIds.has(selectedRoom.id)}
+                onClick={() => {
+                  if (availabilityLoading || !availableRoomIds.has(selectedRoom.id)) return;
+                  setRoomStatusOpen(false);
+                  startBooking(selectedRoom);
+                }}>Book this room</Button>
+            </div>
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+
   const bookingDialogNode = (
     <BookingFormDialog
       open={bookingOpen}
@@ -1314,6 +1386,7 @@ export function InventoryPanel({
         />
         {buildingDialogNode}
         {bookingDialogNode}
+        {roomStatusDialogNode}
         <Dialog open={floorDialog} onOpenChange={setFloorDialog}>
           <DialogContent>
             <DialogHeader>
@@ -2337,6 +2410,7 @@ export function InventoryPanel({
       </Dialog>
       {buildingDialogNode}
       {bookingDialogNode}
+      {roomStatusDialogNode}
     </div>
   );
 }
