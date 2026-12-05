@@ -180,6 +180,12 @@ export const hotelPmsApi = {
     );
   },
 
+  async undoCheckIn(stayId: number, stayVersion: number, bookingVersion: number, reason: string): Promise<HotelBooking> {
+    return unwrapHotelResponse(await apiClient.post(HotelPmsApis.undoCheckIn(stayId), {
+      stay_version: stayVersion, booking_version: bookingVersion, reason,
+    }));
+  },
+
   async getBookingStay(bookingId: number): Promise<HotelStay> {
     return unwrapHotelResponse(
       await apiClient.get(HotelPmsApis.bookingStay(bookingId)),

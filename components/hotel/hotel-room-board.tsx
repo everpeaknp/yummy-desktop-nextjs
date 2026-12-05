@@ -99,6 +99,9 @@ export function HotelRoomDoor({
   available?: boolean;
 }) {
   const tone = hotelRoomTone(room);
+  const unavailable = available === false;
+  const availabilityLabel = unavailable ? "Unavailable for stay" : null;
+  const roomLabel = `Room ${room.number}: ${tone.label}${availabilityLabel ? `, ${availabilityLabel}` : ""}`;
   const StateIcon =
     room.service_status !== "in_service"
       ? Wrench
@@ -109,15 +112,14 @@ export function HotelRoomDoor({
           ? Sparkles
           : BedDouble;
   const className = cn(
-    "group relative flex shrink-0 flex-col items-center justify-center overflow-hidden rounded-t-[26px] rounded-b-lg border-2 text-center shadow-[inset_0_0_0_2px_rgba(255,255,255,0.12)] transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500",
+    "group relative flex shrink-0 flex-col items-center justify-center overflow-hidden rounded-t-[26px] rounded-b-lg border-2 text-center shadow-[inset_0_0_0_2px_rgba(255,255,255,0.12)] transition-[transform,box-shadow] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500",
     compact
       ? "h-[88px] w-full max-w-[76px] p-1.5 sm:h-[120px] sm:max-w-[92px] sm:p-2"
       : "h-[112px] w-full max-w-[104px] p-2 sm:h-[150px] sm:max-w-[116px] sm:p-3",
     tone.tile,
-    onSelect
-      ? "cursor-pointer hover:-translate-y-1 hover:shadow-lg"
+    onSelect && !unavailable
+      ? "cursor-pointer motion-safe:hover:-translate-y-1 hover:shadow-lg"
       : "cursor-default",
-    available === false && "opacity-35 grayscale",
     selected && "ring-2 ring-orange-500 ring-offset-2 ring-offset-background",
   );
   const content = (
@@ -155,15 +157,26 @@ export function HotelRoomDoor({
         {room.number}
       </p>
       {compact ? (
-        <p className="mt-1 max-w-full truncate text-[9px] font-black text-orange-600 dark:text-orange-400">
-          {pricePerNight != null ? hotelCurrency(pricePerNight) : tone.label}
-        </p>
+        <>
+          <p className="mt-1 max-w-full truncate text-[9px] font-black text-orange-600 dark:text-orange-400">
+            {!unavailable && pricePerNight != null ? hotelCurrency(pricePerNight) : tone.label}
+          </p>
+          {availabilityLabel ? (
+            <span className="mt-1 text-[9px] font-semibold leading-tight text-muted-foreground">
+              {availabilityLabel}
+            </span>
+          ) : null}
+        </>
       ) : (
         <>
           <p className="mt-1 max-w-full truncate text-[9px] font-semibold text-muted-foreground sm:text-[10px]">
             {room.room_type.name}
           </p>
-          {pricePerNight != null ? (
+          {availabilityLabel ? (
+            <span className="mt-1.5 text-[10px] font-semibold leading-tight text-muted-foreground">
+              {availabilityLabel}
+            </span>
+          ) : pricePerNight != null ? (
             <p className="mt-1.5 max-w-full whitespace-nowrap text-[10px] font-black text-orange-600 dark:text-orange-400 sm:text-[11px]">
               {hotelCurrency(pricePerNight)}
             </p>
@@ -171,7 +184,7 @@ export function HotelRoomDoor({
           <span className="mt-2 inline-flex min-w-0 items-center gap-1 text-[10px] font-semibold">
             <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", tone.dot)} />
             <span className="truncate">
-              {available === false ? "Not available" : tone.label}
+              {tone.label}
             </span>
           </span>
         </>
@@ -182,8 +195,8 @@ export function HotelRoomDoor({
   if (!onSelect) {
     return (
       <div
-        aria-label={`Room ${room.number}: ${tone.label}`}
-        title={`Room ${room.number}: ${tone.label}`}
+        aria-label={roomLabel}
+        title={roomLabel}
         data-hotel-room-door
         className={className}
       >
@@ -195,10 +208,11 @@ export function HotelRoomDoor({
   return (
     <button
       type="button"
+      disabled={unavailable}
       onClick={onSelect}
-      aria-label={`Room ${room.number}: ${tone.label}`}
+      aria-label={roomLabel}
       aria-pressed={selected}
-      title={`Room ${room.number}: ${tone.label}`}
+      title={roomLabel}
       data-hotel-room-door
       className={className}
     >

@@ -254,7 +254,7 @@ export function InventoryPanel({
       }),
     );
   }, [availability]);
-  const availableRooms = useMemo(() => {
+  const matchingRoomTypes = useMemo(() => {
     const rows = availability?.room_types ?? [];
     const minimum = minimumPrice.trim() === "" ? null : Number(minimumPrice);
     const maximum = maximumPrice.trim() === "" ? null : Number(maximumPrice);
@@ -270,14 +270,21 @@ export function InventoryPanel({
           (minimum == null || !Number.isFinite(minimum) || price >= minimum) &&
           (maximum == null || !Number.isFinite(maximum) || price <= maximum)
         );
-      })
-      .flatMap((row) => row.available_rooms);
+      });
   }, [availability, selectedType, minimumPrice, maximumPrice, priceByRoomType]);
+  const availableRooms = useMemo(
+    () => matchingRoomTypes.flatMap((row) => row.available_rooms),
+    [matchingRoomTypes],
+  );
+  const matchingRooms = useMemo(() => {
+    const typeIds = new Set(matchingRoomTypes.map((row) => row.room_type.id));
+    return rooms.filter((room) => room.is_active && typeIds.has(room.room_type_id));
+  }, [rooms, matchingRoomTypes]);
   const availableRoomIds = useMemo(
     () => new Set(availableRooms.map((room) => room.id)),
     [availableRooms],
   );
-  const visibleRooms = mode === "book" ? availableRooms : rooms;
+  const visibleRooms = mode === "book" ? matchingRooms : rooms;
   const withoutFloor = useMemo(
     () => visibleRooms.filter((room) => !room.floor),
     [visibleRooms],
@@ -1269,7 +1276,7 @@ export function InventoryPanel({
         <HotelPropertyMap
           buildings={buildings}
           floors={floors}
-          rooms={mode === "book" ? availableRooms : rooms}
+          rooms={visibleRooms}
           selectedBuildingId={buildingFilterId}
           onSelectedBuildingChange={(buildingId) => {
             setBuildingFilterId(buildingId);
@@ -1890,7 +1897,7 @@ export function InventoryPanel({
         <HotelPropertyMap
           buildings={buildings}
           floors={floors}
-          rooms={availableRooms}
+          rooms={visibleRooms}
           selectedBuildingId={buildingFilterId}
           onSelectedBuildingChange={(buildingId) => {
             setBuildingFilterId(buildingId);

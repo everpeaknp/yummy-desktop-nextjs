@@ -327,6 +327,80 @@ describe("InventoryPanel building-first room flow", () => {
     );
   });
 
+  it("keeps unavailable rooms on their floor with cleaning status and disables new bookings", async () => {
+    const reservedRoom: HotelRoom = {
+      ...upperRoom,
+      number: "302",
+      housekeeping_status: "dirty",
+    };
+    api.listFloors.mockResolvedValue([floor, upperFloor]);
+    api.listRooms.mockResolvedValue([room, reservedRoom]);
+    api.listBuildings.mockResolvedValue([{ ...building, room_count: 2 }]);
+
+    render(createElement(InventoryPanel, {
+      restaurantId: 9, canManage: false, refreshKey: 0, onChanged: vi.fn(),
+    }));
+
+    const unavailableDoors = await screen.findAllByRole("button", {
+      name: "Room 302: Needs cleaning, Unavailable for stay",
+    });
+    // Both responsive maps must retain the booked room and its cleaning state.
+    expect(unavailableDoors).toHaveLength(2);
+    for (const door of unavailableDoors) {
+      expect(door).toBeDisabled();
+      expect(door).toHaveTextContent("Needs cleaning");
+      expect(door).toHaveTextContent("Unavailable for stay");
+      fireEvent.click(door);
+    }
+    expect(screen.queryByText("No rooms on this floor")).toBeNull();
+    expect(screen.queryByTestId("booking-form")).toBeNull();
+    expect(screen.getByText("1 available")).toBeTruthy();
+    expect(screen.getAllByText("1 available for this stay")).toHaveLength(2);
+
+    const availableDoor = screen.getAllByRole("button", { name: "Room 101: Ready" })[0];
+    expect(availableDoor).toBeEnabled();
+    fireEvent.click(availableDoor);
+    expect(await screen.findByTestId("booking-form")).toHaveTextContent("Booking room 101");
+  });
+
+  it("keeps a sold-out floor visible and enables its room after changing stay dates", async () => {
+    api.getAvailability.mockResolvedValueOnce({
+      ...availability,
+      room_types: [{ ...availability.room_types[0], available_inventory: 0, available_rooms: [] }],
+    });
+
+    render(createElement(InventoryPanel, {
+      restaurantId: 9, canManage: false, refreshKey: 0, onChanged: vi.fn(),
+    }));
+    const doors = await screen.findAllByRole("button", { name: "Room 101: Ready, Unavailable for stay" });
+    expect(doors).toHaveLength(2);
+    doors.forEach((door) => expect(door).toBeDisabled());
+    expect(screen.getByText("0 available")).toBeTruthy();
+    expect(screen.queryByText("No rooms on this floor")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Check-out"), { target: { value: "2026-12-10" } });
+    await waitFor(() => expect(api.getAvailability).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      screen.getAllByRole("button", { name: "Room 101: Ready" }).forEach((door) => expect(door).toBeEnabled());
+    });
+    expect(screen.queryByText("Unavailable for stay")).toBeNull();
+  });
+
+  it("applies price filters to unavailable rooms without treating them as bookable", async () => {
+    api.listRooms.mockResolvedValue([room, secondRoom]);
+    render(createElement(InventoryPanel, {
+      restaurantId: 9, canManage: false, refreshKey: 0, onChanged: vi.fn(),
+    }));
+    await screen.findAllByRole("button", { name: "Room 102: Ready, Unavailable for stay" });
+    fireEvent.click(screen.getByRole("button", { name: "Price" }));
+    fireEvent.change(screen.getAllByRole("spinbutton")[0], { target: { value: "6000" } });
+    expect(screen.queryAllByRole("button", { name: /^Room 10[12]:/ })).toHaveLength(0);
+    expect(screen.getByText("0 available")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Clear$/ }));
+    screen.getAllByRole("button", { name: "Room 102: Ready, Unavailable for stay" }).forEach((door) => expect(door).toBeDisabled());
+    expect(screen.getByText("1 available")).toBeTruthy();
+  });
+
   it("opens floor management without opening a booking", async () => {
     render(
       createElement(InventoryPanel, {

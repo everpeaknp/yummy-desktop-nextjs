@@ -80,6 +80,7 @@ export const HotelPmsApis = {
   cancelBooking: (id: number) => `/hotel/v2/bookings/${id}/cancel`,
   noShowBooking: (id: number) => `/hotel/v2/bookings/${id}/no-show`,
   checkIn: (id: number) => `/hotel/v2/bookings/${id}/check-in`,
+  undoCheckIn: (id: number) => `/hotel/v2/stays/${id}/undo-check-in`,
   bookingStay: (id: number) => `/hotel/v2/bookings/${id}/stay`,
   stay: (id: number) => `/hotel/v2/stays/${id}`,
   stayRoomOrders: (id: number) => `/hotel/v2/stays/${id}/room-orders`,

@@ -23,6 +23,12 @@ beforeEach(() => {
 });
 
 describe("hotelPmsApi", () => {
+  it("sends both versions and the correction reason when undoing check-in", async () => {
+    await hotelPmsApi.undoCheckIn(4, 3, 5, "Wrong guest selected");
+    expect(mocked.post).toHaveBeenCalledWith("/hotel/v2/stays/4/undo-check-in", {
+      stay_version: 3, booking_version: 5, reason: "Wrong guest selected",
+    });
+  });
   it("updates a room type with PATCH and unwraps the returned type", async () => {
     const input = { base_rate: 6500, name: "Deluxe" };
     const result = { id: 30, ...input };
